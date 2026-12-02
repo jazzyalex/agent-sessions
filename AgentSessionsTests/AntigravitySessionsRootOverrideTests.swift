@@ -222,7 +222,7 @@ final class AntigravitySessionsRootOverrideTests: XCTestCase {
         func record(_ url: URL) {
             lock.lock()
             defer { lock.unlock() }
-            paths.append(URL(fileURLWithPath: url.path).standardized.path)
+            paths.append(AntigravitySessionDiscovery.normalizedPath(url.path))
         }
         var snapshot: [String] {
             lock.lock()
@@ -276,6 +276,43 @@ final class AntigravitySessionsRootOverrideTests: XCTestCase {
         }
     }
 
+    func testManualPreviewRefreshPreservesDesktopSummaryAndLoadedTranscript() async throws {
+        let (_, conversation) = try makeTempBrainConversation()
+        let file = conversation.appendingPathComponent(".system_generated/logs/transcript.jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let initial = #"{"step_index":0,"type":"USER_INPUT","content":"Original prompt"}"#
+        try initial.write(to: file, atomically: true, encoding: .utf8)
+        let parsed = try XCTUnwrap(AntigravitySessionParser.parseFileFull(at: file))
+        let enriched = Session(
+            id: parsed.id, source: .antigravity, startTime: parsed.startTime, endTime: parsed.endTime,
+            model: parsed.model, filePath: parsed.filePath, fileSizeBytes: parsed.fileSizeBytes,
+            eventCount: parsed.eventCount, events: parsed.events, cwd: "/tmp/Workspace", repoName: nil,
+            lightweightTitle: "Generated title", parentSessionID: "parent", subagentType: "Worker",
+            originSource: "antigravity-transcript+summary-title+summary-workspace", surface: .desktop
+        )
+        let indexer = makeIndexer()
+        indexer.hydrateOverride = { [enriched] }
+        indexer.discoverSnapshotOverride = { .init(files: [], authoritativeRoots: []) }
+        indexer.refresh()
+        await waitForHydrationReady(indexer)
+        XCTAssertEqual(indexer.allSessions.first?.events.count, 1)
+
+        let appended = #"{"step_index":1,"type":"PLANNER_RESPONSE","content":"New answer"}"#
+        try (initial + "\n" + appended).write(to: file, atomically: true, encoding: .utf8)
+        indexer.refreshPreview(id: enriched.id)
+        let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        while indexer.allSessions.first?.events.count != 2, DispatchTime.now().uptimeNanoseconds < deadline {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let refreshed = try XCTUnwrap(indexer.allSessions.first)
+        XCTAssertEqual(refreshed.events.count, 2)
+        XCTAssertEqual(refreshed.title, "Generated title")
+        XCTAssertEqual(refreshed.cwd, "/tmp/Workspace")
+        XCTAssertEqual(refreshed.parentSessionID, "parent")
+        XCTAssertEqual(refreshed.surface, .desktop)
+        XCTAssertFalse(indexer.isPreviewStale(id: enriched.id))
+    }
+
     func testAntigravityHydrationReconcilesAddedAndDeletedFiles() async throws {
         let (root, conversation) = try makeTempBrainConversation()
         let oldURL = try writeHydrationArtifact(in: conversation, named: "old.md")
@@ -306,7 +343,7 @@ final class AntigravitySessionsRootOverrideTests: XCTestCase {
         XCTAssertTrue(sessions.contains(where: { $0.id == oldSession.id }), "cached old session must survive")
         XCTAssertFalse(sessions.contains(where: { $0.id == deletedSession.id }), "deleted file must be dropped")
         XCTAssertTrue(sessions.contains(where: { $0.filePath.hasSuffix("new.md") }), "new disk file must be parsed")
-        XCTAssertEqual(deletions.snapshot, [AntigravitySessionDiscovery.normalizedPath(deletedURL.path)])
+        XCTAssertEqual(deletions.snapshot, [deletedSession.filePath])
     }
 
     func testNonemptyHydrationDoesNotReparseUnchangedSessions() async throws {
@@ -335,8 +372,8 @@ final class AntigravitySessionsRootOverrideTests: XCTestCase {
         let sessions = indexer.allSessions
         XCTAssertEqual(sessions.count, 2)
         let parsed = recorder.snapshot
-        let oldKey = URL(fileURLWithPath: oldURL.path).standardized.path
-        let newKey = URL(fileURLWithPath: newURL.path).standardized.path
+        let oldKey = AntigravitySessionDiscovery.normalizedPath(oldURL.path)
+        let newKey = AntigravitySessionDiscovery.normalizedPath(newURL.path)
         XCTAssertFalse(parsed.contains(oldKey), "unchanged cached session must not be reparsed")
         XCTAssertTrue(parsed.contains(newKey), "new disk file must be parsed")
         XCTAssertTrue(sessions.contains(where: { $0.id == oldSession.id }))
@@ -428,8 +465,8 @@ final class AntigravitySessionsRootOverrideTests: XCTestCase {
         XCTAssertEqual(indexer.launchPhase, .ready, "hydration did not finish promptly")
         let sessions = indexer.allSessions
         let parsed = recorder.snapshot
-        let changingKey = URL(fileURLWithPath: changingURL.path).standardized.path
-        let steadyKey = URL(fileURLWithPath: steadyURL.path).standardized.path
+        let changingKey = AntigravitySessionDiscovery.normalizedPath(changingURL.path)
+        let steadyKey = AntigravitySessionDiscovery.normalizedPath(steadyURL.path)
         XCTAssertTrue(parsed.contains(changingKey), "changed cached file must be reparsed")
         XCTAssertFalse(parsed.contains(steadyKey), "unchanged cached file must not be reparsed")
         guard let published = sessions.first(where: { $0.id == changingCached.id }) else {
@@ -519,7 +556,7 @@ final class AntigravitySessionsRootOverrideTests: XCTestCase {
         await waitForHydrationReady(indexer)
         XCTAssertEqual(indexer.launchPhase, .ready, "hydration did not finish promptly")
         XCTAssertFalse(indexer.allSessions.contains(where: { $0.id == oldSession.id }), "authoritative empty root must drop the live row")
-        XCTAssertEqual(deletions.snapshot, [AntigravitySessionDiscovery.normalizedPath(oldURL.path)])
+        XCTAssertEqual(deletions.snapshot, [oldSession.filePath])
     }
 
     func testNonemptyHydrationPreservesPinnedArchiveFallback() async throws {

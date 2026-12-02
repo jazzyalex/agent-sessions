@@ -1240,6 +1240,10 @@ struct UnifiedSessionsView: View {
 			                Divider()
 	                // Derive Antigravity conversation ID once to avoid repeated disk reads
 	                let antigravityCLISessionID = (s.source == .antigravity) ? AntigravitySessionIDHelper.deriveSessionID(from: s) : nil
+                    if AntigravitySessionIDHelper.isDesktop(s) {
+                        Button("Open Antigravity") { openAntigravityDesktop() }
+                        Divider()
+                    }
                     if s.source == .codex, !s.isSideChat {
                         Button("Continue in Codex Desktop") { openInCodexApp(s) }
                             .disabled(CodexResumeCoordinator.appSessionID(for: s) == nil)
@@ -1272,7 +1276,9 @@ struct UnifiedSessionsView: View {
 	                Button("Reveal Session Log") { revealSessionFile(s) }
 	                    .keyboardShortcut("l", modifiers: [.command, .option])
                     .help("Show session log file in Finder (⌥⌘L)")
-                if let copyID = copyableSessionID(for: s) {
+                if AntigravitySessionIDHelper.isDesktop(s) {
+                    copyAntigravityConversationIDAction(s)
+                } else if let copyID = copyableSessionID(for: s) {
                     Button("Copy Session ID") { copySessionID(copyID) }
                         .help(s.isSideChat ? "Copy the parent session ID to the clipboard" : "Copy the session ID to the clipboard")
                 } else {
@@ -1280,9 +1286,11 @@ struct UnifiedSessionsView: View {
                         .disabled(true)
                         .help("No parent session ID is available for this side chat")
                 }
-                Button("Copy Resume Command") { copyResumeCommand(s, antigravityCLISessionID: antigravityCLISessionID) }
-                    .disabled(!canCopyResumeCommand(s, antigravityCLISessionID: antigravityCLISessionID))
-                    .help("Copy a terminal-agnostic resume command to the clipboard")
+                if !AntigravitySessionIDHelper.isDesktop(s) {
+                    Button("Copy Resume Command") { copyResumeCommand(s, antigravityCLISessionID: antigravityCLISessionID) }
+                        .disabled(!canCopyResumeCommand(s, antigravityCLISessionID: antigravityCLISessionID))
+                        .help("Copy a terminal-agnostic resume command to the clipboard")
+                }
                 if let selection = ProjectSelection.makeSelection(for: s, among: cachedRows) {
                     Divider()
                     Button("Filter by Project: \(selection.displayName)") { applyProjectSelection(selection) }
@@ -1828,7 +1836,8 @@ struct UnifiedSessionsView: View {
             // something a ViewBuilder may do.
             return FxSettings.shared.canBuildCopyCommandPlan(sessionID: session.id)
         case .antigravity:
-            return (antigravityCLISessionID ?? AntigravitySessionIDHelper.deriveSessionID(from: session)) != nil
+            return AntigravitySessionIDHelper.isCLI(session)
+                && (antigravityCLISessionID ?? AntigravitySessionIDHelper.deriveSessionID(from: session)) != nil
         case .droid, .openclaw, .cline, .deepseekHarness:
             // Old `default: return false` — no resume command exists to copy. Unreachable
             // behind the `supportsResume` guard; explicit so a new source must decide.
@@ -2014,6 +2023,7 @@ struct UnifiedSessionsView: View {
             write(command)
 
         case .antigravity:
+            guard AntigravitySessionIDHelper.isCLI(session) else { return }
             let settings = AntigravityCLISettings.shared
             guard let sid = antigravityCLISessionID ?? AntigravitySessionIDHelper.deriveSessionID(from: session) else { return }
             let wd = settings.effectiveWorkingDirectory(for: session)
@@ -2225,7 +2235,31 @@ struct UnifiedSessionsView: View {
         )
     }
 
+    @ViewBuilder
     private var resumeControl: some View {
+        if let session = selectedSession, AntigravitySessionIDHelper.isDesktop(session) {
+            Menu {
+                Button("Open Antigravity") { openAntigravityDesktop() }
+                copyAntigravityConversationIDAction(session)
+            } label: {
+                Label("Antigravity", systemImage: "macwindow")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        } else {
+            terminalResumeControl
+        }
+    }
+
+    private func copyAntigravityConversationIDAction(_ session: Session) -> some View {
+        let id = AntigravitySessionIDHelper.deriveSessionID(from: session)
+        return Button("Copy Conversation ID") {
+            if let id { copySessionID(id) }
+        }
+        .disabled(id == nil)
+    }
+
+    private var terminalResumeControl: some View {
         HStack(spacing: LayoutTokens.xs) {
             Button(action: resumeSelectedSession) {
                 HStack(spacing: LayoutTokens.xs) {
@@ -3623,7 +3657,8 @@ struct UnifiedSessionsView: View {
             // session.id is the `sessions.id` slug, which `--resume` accepts directly.
             return true
         case .antigravity:
-            return (antigravityCLISessionID ?? AntigravitySessionIDHelper.deriveSessionID(from: s)) != nil
+            return AntigravitySessionIDHelper.isCLI(s)
+                && (antigravityCLISessionID ?? AntigravitySessionIDHelper.deriveSessionID(from: s)) != nil
         case .droid, .openclaw, .cline, .deepseekHarness:
             // Old `default: return false`. Unreachable — the descriptor guard above already
             // refused both — but written out so a new source must declare its own
@@ -3634,6 +3669,21 @@ struct UnifiedSessionsView: View {
 
     private func canResumeCodexInCLI(_ session: Session) -> Bool {
         !session.isSideChat && session.codexSurface != .vscode
+    }
+
+    private func openAntigravityDesktop() {
+        let presentingWindow = NSApp.keyWindow ?? NSApp.mainWindow
+        guard let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.antigravity") else {
+            showActionAlert(message: String(localized: "Antigravity desktop is not installed."), in: presentingWindow)
+            return
+        }
+        Task { @MainActor in
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: appURL, configuration: NSWorkspace.OpenConfiguration())
+            } catch {
+                showActionAlert(message: String(localized: "Could not open Antigravity desktop."), in: presentingWindow)
+            }
+        }
     }
 
     private func openInCodexApp(_ session: Session) {
@@ -3904,8 +3954,9 @@ struct UnifiedSessionsView: View {
                 reportResumeFailure(launched: result.launched, error: result.error, source: s.source, in: presentingWindow)
             }
         case .antigravity:
+            guard AntigravitySessionIDHelper.isCLI(s),
+                  let sid = AntigravitySessionIDHelper.deriveSessionID(from: s) else { return }
             let settings = AntigravityCLISettings.shared
-            let sid = AntigravitySessionIDHelper.deriveSessionID(from: s)
             let wd = settings.effectiveWorkingDirectory(for: s)
             let bin = settings.binaryOverride.isEmpty ? nil : settings.binaryOverride
             let input = AntigravityResumeInput(sessionID: sid, workingDirectory: wd, binaryOverride: bin)

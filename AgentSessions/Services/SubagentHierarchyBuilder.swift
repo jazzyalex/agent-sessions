@@ -111,7 +111,11 @@ enum SubagentHierarchyBuilder {
         //    Also build a reverse lookup to resolve parentSessionID → session.id
         var parentKeyToID: [String: String] = [:]  // raw UUID/parentID → session.id
         var needsRoleOnlyParentIndex = false
+        var antigravityRootsByID: [String: String] = [:]
         for s in sessions {
+            if s.source == .antigravity, let root = AntigravitySessionDiscovery.transcriptRoot(for: s.filePath) {
+                antigravityRootsByID[s.id] = root
+            }
             if s.source == .codex,
                s.parentSessionID == nil,
                s.subagentType != nil {
@@ -147,6 +151,9 @@ enum SubagentHierarchyBuilder {
         var childIDs: Set<String> = []
 
         for s in sessions {
+            if s.source == .antigravity, let parent = s.parentSessionID {
+                guard let root = antigravityRootsByID[s.id], root == antigravityRootsByID[parent] else { continue }
+            }
             guard let resolvedParentID = resolvedParentID(
                 for: s,
                 parentKeyToID: parentKeyToID,

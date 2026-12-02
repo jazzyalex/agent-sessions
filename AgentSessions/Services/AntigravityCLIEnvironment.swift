@@ -102,6 +102,29 @@ struct AntigravityCLIEnvironment {
         return nil
     }
 
+    /// Quota polling must use an exact executable and may not run a login shell.
+    static func quotaBinaryCandidates(customPath: String) -> [URL] {
+        let custom = customPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let paths: [String]
+        if !custom.isEmpty {
+            let expanded = (custom as NSString).expandingTildeInPath
+            guard (expanded as NSString).isAbsolutePath else { return [] }
+            paths = [expanded]
+        } else {
+            let local = (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/agy")
+            let inherited = AntigravityCLIEnvironment().which("agy")
+            paths = [local] + [inherited].compactMap { $0 }
+        }
+        var seen = Set<String>()
+        return paths.compactMap { path in
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            guard seen.insert(url.path).inserted, FileManager.default.isExecutableFile(atPath: url.path) else {
+                return nil
+            }
+            return url
+        }
+    }
+
     private func which(_ command: String) -> String? {
         guard let path = ProcessInfo.processInfo.environment["PATH"] else { return nil }
         for component in path.split(separator: ":") {

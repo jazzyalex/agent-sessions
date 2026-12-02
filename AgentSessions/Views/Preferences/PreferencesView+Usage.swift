@@ -146,6 +146,11 @@ extension PreferencesView {
                     .help("How often to refresh Claude tmux fallback while a usage surface is visible. OAuth and Web API sources refresh every 60 seconds.")
                 }
                 .disabled(!claudeAgentEnabled || !claudeUsageEnabled)
+
+                Divider().padding(.vertical, 6)
+                toggleRow("Enable Antigravity tracking", isOn: $antigravityUsageEnabled,
+                          help: "Read account quota through the signed-in Antigravity CLI while its section is visible.")
+                    .disabled(!antigravityAgentEnabled)
             }
 
             // Where usage is shown (shared)
@@ -182,12 +187,12 @@ extension PreferencesView {
                                 .toggleStyle(.checkbox)
                                 .disabled(!quotaMeterProviderConfigured(provider))
                                 .help(quotaMeterProviderConfigured(provider)
-                                    ? "Show or hide the \(provider.displayName) section in Quota Meter. Tracking continues while hidden."
+                                    ? "Show or hide the \(provider.displayName) section in Quota Meter."
                                     : "Enable \(provider.displayName) usage tracking before showing it in Quota Meter.")
                         }
                     }
                 }
-                Text("This controls only the standalone Quota Meter. Tracking, the main-window footer, the menu bar, and session indexing are unchanged.")
+                Text("This controls the sections in Quota Meter. Antigravity refreshes while its section is visible.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -239,6 +244,7 @@ extension PreferencesView {
         switch provider {
         case .codex: return codexAgentEnabled && codexUsageEnabled
         case .claude: return claudeAgentEnabled && claudeUsageEnabled
+        case .antigravity: return antigravityAgentEnabled && antigravityUsageEnabled
         }
     }
 

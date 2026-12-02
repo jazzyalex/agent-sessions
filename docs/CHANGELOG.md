@@ -14,6 +14,8 @@ All notable changes to this project will be documented in this file.
 
 ### Improvements
 
+- Quota Meter shows Antigravity account balances and reset times by model group. Enable Antigravity usage tracking in Settings.
+- Antigravity sessions use saved project folders and generated titles, and child sessions appear under their parent. Desktop session actions open Antigravity and copy the conversation ID.
 - Economics can estimate Antigravity sessions that report Gemini 4 Neon with Medium or Extra High reasoning effort.
 
 ## [7.0.1] - 2026-11-24

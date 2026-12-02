@@ -2,10 +2,11 @@ import Foundation
 
 /// Providers with a first-class quota section in the standalone Quota Meter.
 /// Deliberately narrower than `SessionSource`: an indexed agent belongs here
-/// only after it has an actual quota model, runway, and probe presentation.
+/// only after it has a verified account quota data source.
 enum QuotaMeterProvider: String, CaseIterable, Identifiable, Sendable {
     case codex
     case claude
+    case antigravity
 
     var id: String { rawValue }
 
@@ -13,13 +14,7 @@ enum QuotaMeterProvider: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .codex: return "Codex"
         case .claude: return "Claude"
-        }
-    }
-
-    var usageSource: UsageTrackingSource {
-        switch self {
-        case .codex: return .codex
-        case .claude: return .claude
+        case .antigravity: return "Antigravity"
         }
     }
 }

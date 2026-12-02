@@ -16,6 +16,13 @@ final class AntigravityResumeCoordinator {
 
     func resumeInTerminal(input: AntigravityResumeInput,
                           dryRun: Bool = false) async -> AntigravityResumeResult {
+        guard let id = input.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !id.isEmpty else {
+            return AntigravityResumeResult(launched: false, strategy: .none,
+                                          error: String(localized: "The Antigravity conversation ID is unavailable."),
+                                          command: nil)
+        }
+
         // Probing spawns a login shell plus per-candidate --help with no
         // timeout, so it must never run on the MainActor.
         let env = self.env
@@ -34,21 +41,13 @@ final class AntigravityResumeCoordinator {
             return AntigravityResumeResult(launched: false, strategy: .none, error: message, command: nil)
         }
 
-        let trimmedID = input.sessionID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let strategy: AntigravityResumeCommandBuilder.Strategy
-        let resultStrategy: AntigravityStrategyUsed
-        if info.supportsResume, let id = trimmedID, !id.isEmpty {
-            strategy = .resumeByID(id: id)
-            resultStrategy = .resumeByID
-        } else if info.supportsResume {
-            strategy = .continueRecent
-            resultStrategy = .resumeByID
-        } else {
-            return AntigravityResumeResult(launched: false,
-                                      strategy: .none,
-                                      error: "Installed Antigravity CLI does not support --conversation or --continue.",
-                                      command: nil)
+        guard info.supportsResume else {
+            return AntigravityResumeResult(launched: false, strategy: .none,
+                                          error: String(localized: "Installed Antigravity CLI does not support --conversation."),
+                                          command: nil)
         }
+        let strategy = AntigravityResumeCommandBuilder.Strategy.resumeByID(id: id)
+        let resultStrategy = AntigravityStrategyUsed.resumeByID
 
         let pkg: AntigravityResumeCommandBuilder.CommandPackage
         do {

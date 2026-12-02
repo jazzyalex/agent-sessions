@@ -39,18 +39,27 @@ enum AntigravitySessionIDHelper {
         return id.isEmpty ? nil : id
     }
 
-    static func deriveSessionID(from session: Session) -> String? {
-        let url = URL(fileURLWithPath: session.filePath)
-        if let id = conversationID(fromArtifactURL: url) {
-            return id
-        }
+    static func isCLI(_ session: Session) -> Bool {
+        guard session.source == .antigravity else { return false }
+        if let surface = session.surface { return surface == .cli }
+        let path = URL(fileURLWithPath: session.filePath).pathComponents
+        return path.indices.dropLast().contains { path[$0] == "antigravity-cli" && path[$0 + 1] == "brain" }
+    }
 
-        let trimmed = session.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let separator = trimmed.firstIndex(of: "#") {
-            let prefix = String(trimmed[..<separator])
-            return prefix.isEmpty ? nil : prefix
-        }
-        return trimmed
+    static func isDesktop(_ session: Session) -> Bool {
+        guard session.source == .antigravity else { return false }
+        if let surface = session.surface { return surface == .desktop }
+        let url = URL(fileURLWithPath: session.filePath)
+        let path = url.pathComponents
+        return url.pathExtension.lowercased() == "md"
+            || path.indices.dropLast().contains { path[$0] == "antigravity" && path[$0 + 1] == "brain" }
+    }
+
+    static func deriveSessionID(from session: Session) -> String? {
+        guard session.source == .antigravity else { return nil }
+        let conversationID = session.id.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let conversationID, !conversationID.isEmpty else { return nil }
+        return conversationID
     }
 }

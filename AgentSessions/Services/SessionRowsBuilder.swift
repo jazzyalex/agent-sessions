@@ -372,7 +372,7 @@ enum SessionRowsBuilder {
             guard session.source == .codex else { return [] }
             return [.standard(label: "vsc", accessibilityLabel: "VS Code")]
         case .cli:
-            guard supportsAgentSurfacePills(session) else { return [] }
+            guard supportsAgentSurfacePills(session) || session.source == .antigravity else { return [] }
             return [.standard(label: "cli", accessibilityLabel: "CLI")]
         case .acp:
             // ACP is a Cursor persistence surface, not a resumable CLI mode.

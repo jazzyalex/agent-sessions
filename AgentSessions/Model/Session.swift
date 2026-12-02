@@ -1064,10 +1064,16 @@ public struct Session: Identifiable, Equatable, Codable, Sendable {
             return true
         case .claude:
             return isSubagent
-        case .codex, .antigravity, .opencode, .hermes,
+        case .antigravity:
+            return hasAntigravitySummaryTitle
+        case .codex, .opencode, .hermes,
              .copilot, .droid, .openclaw, .cursor, .pi, .kimi, .qwen, .deepseekHarness:
             return false
         }
+    }
+
+    internal var hasAntigravitySummaryTitle: Bool {
+        source == .antigravity && originSource?.contains("+summary-title") == true
     }
 
     public var cwd: String? {

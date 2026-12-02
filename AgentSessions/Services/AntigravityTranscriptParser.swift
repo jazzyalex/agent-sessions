@@ -207,14 +207,12 @@ enum AntigravityTranscriptParser {
 
     static func conversationID(for url: URL) -> String? {
         // .../brain/<id>/.system_generated/logs/transcript.jsonl  → <id>
-        let comps = url.pathComponents
-        if let i = comps.firstIndex(of: "brain"), i + 1 < comps.count {
-            return comps[i + 1]
+        let components = url.pathComponents
+        if let marker = components.lastIndex(of: ".system_generated"), marker > 0 {
+            return components[marker - 1]
         }
-        // Otherwise derive <id> from the conversation folder that holds
-        // .system_generated/logs/transcript.jsonl.
-        if let i = comps.firstIndex(of: ".system_generated"), i > 0 {
-            return comps[i - 1]
+        if let brain = components.lastIndex(of: "brain"), brain + 1 < components.count {
+            return components[brain + 1]
         }
         return nil
     }

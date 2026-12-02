@@ -860,6 +860,7 @@ final class UnifiedSessionIndexer: ObservableObject {
     private var lastSeenCodexSnapshot: DirectorySignatureSnapshot? = nil
     private var lastSeenClaudeSnapshot: DirectorySignatureSnapshot? = nil
     private var lastSeenOpenCodeSnapshot: DirectorySignatureSnapshot? = nil
+    private var lastSeenAntigravitySummarySnapshot: DirectorySignatureSnapshot? = nil
     private var focusedSessionContext: FocusedSessionContext? = nil
     private var lastFocusedSignatureBySource: [SessionSource: FileSignature] = [:]
     private var consecutiveMissingFocusedSignatureCountBySource: [SessionSource: Int] = [:]
@@ -1634,12 +1635,16 @@ final class UnifiedSessionIndexer: ObservableObject {
         }
         guard !Task.isCancelled else { return false }
         guard !TranscriptScrollSignal.shared.isScrolling else { return false }
+        let antigravityOverride = UserDefaults.standard.string(forKey: PreferencesKey.Paths.antigravitySessionsRootOverride)
+        let antigravityDiscovery = AntigravitySessionDiscovery(customRoot: antigravityOverride)
+        let antigravitySnapshot = DirectorySignatureSnapshot.from(antigravityDiscovery.summaryMonitorSignatures())
         return await MainActor.run { [weak self] in
             guard let self, !TranscriptScrollSignal.shared.isScrolling else { return false }
             if establishBaselineIfNeeded && !self.hasInitializedNewSessionMonitorBaseline {
                 self.lastSeenCodexSnapshot = codexSnapshot
                 self.lastSeenClaudeSnapshot = claudeSnapshot
                 self.lastSeenOpenCodeSnapshot = openCodeSnapshot
+                self.lastSeenAntigravitySummarySnapshot = antigravitySnapshot
                 self.pendingMonitorRefreshSnapshotBySource[.opencode] = nil
                 self.pendingMonitorRefreshSnapshotBySource[.codex] = nil
                 self.pendingMonitorRefreshSnapshotBySource[.claude] = nil
@@ -1656,6 +1661,8 @@ final class UnifiedSessionIndexer: ObservableObject {
                                       lastSnapshot: &self.lastSeenClaudeSnapshot)
             self.processSnapshotDelta(source: .opencode, snapshot: openCodeSnapshot,
                                       lastSnapshot: &self.lastSeenOpenCodeSnapshot)
+            self.processSnapshotDelta(source: .antigravity, snapshot: antigravitySnapshot,
+                                      lastSnapshot: &self.lastSeenAntigravitySummarySnapshot)
             return true
         }
     }

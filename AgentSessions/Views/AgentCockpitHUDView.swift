@@ -894,6 +894,7 @@ struct AgentCockpitHUDView: View {
     @State private var latestCanonicalRowsSnapshotAt: Date = Date()
     @State private var presentationClockNow: Date = Date()
     @State private var isWindowVisibleForOrdering: Bool = true
+    @State private var hasObservedQuotaWindowVisibility = false
     @State private var wasWindowHiddenSinceLastVisible: Bool = false
     @State private var hiddenMembershipChurnDetected: Bool = false
     @State private var hiddenPriorityChurnDetected: Bool = false
@@ -975,6 +976,8 @@ struct AgentCockpitHUDView: View {
 
     @AppStorage(PreferencesKey.codexUsageEnabled) private var codexUsageEnabledForLimits: Bool = false
     @AppStorage(PreferencesKey.claudeUsageEnabled) private var claudeUsageEnabledForLimits: Bool = false
+    @AppStorage(PreferencesKey.antigravityUsageEnabled) private var antigravityUsageEnabledForLimits = false
+    @AppStorage(PreferencesKey.Agents.antigravityEnabled) private var antigravityAgentEnabledForLimits = true
     @AppStorage(PreferencesKey.Agents.codexEnabled) private var codexAgentEnabledForLimits: Bool = true
     @AppStorage(PreferencesKey.Agents.claudeEnabled) private var claudeAgentEnabledForLimits: Bool = true
     @AppStorage(PreferencesKey.quotaMeterRunwayPresentation) private var runwayPresentationRaw = RunwayPresentation.fiveHour.rawValue
@@ -1279,7 +1282,8 @@ struct AgentCockpitHUDView: View {
                 detectionEnabled: activeEnabled,
                 // The strip has no toolbar to reveal, so its extra lines always show.
                 showsChrome: surface == .strip ? true : showsCompactToolbar,
-                hiddenProvidersRaw: $quotaMeterHiddenProvidersRaw
+                hiddenProvidersRaw: $quotaMeterHiddenProvidersRaw,
+                quotaWindowVisible: hasObservedQuotaWindowVisibility && isWindowVisibleForOrdering
             )
 
             if surface == .window {
@@ -1479,13 +1483,14 @@ struct AgentCockpitHUDView: View {
     }
 
     private var runwayProvidersShown: Bool {
-        QuotaMeterProvider.allCases.contains { quotaMeterProviderShown($0) }
+        quotaMeterProviderShown(.codex) || quotaMeterProviderShown(.claude)
     }
 
     private func quotaMeterProviderConfigured(_ provider: QuotaMeterProvider) -> Bool {
         switch provider {
         case .codex: return codexAgentEnabledForLimits && codexUsageEnabledForLimits
         case .claude: return claudeAgentEnabledForLimits && claudeUsageEnabledForLimits
+        case .antigravity: return antigravityAgentEnabledForLimits && antigravityUsageEnabledForLimits
         }
     }
 
@@ -1575,7 +1580,7 @@ struct AgentCockpitHUDView: View {
                 }
             )
         }
-        .disabled(!QuotaMeterProvider.allCases.contains { quotaMeterProviderShown($0) })
+        .disabled(!runwayProvidersShown)
     }
 
     private var claudeProbeEligible: Bool {
@@ -1776,6 +1781,7 @@ struct AgentCockpitHUDView: View {
 
     private func handleWindowVisibilityChange(isVisible: Bool) {
         activeCodex.setCockpitWindowVisible(isVisible, consumerID: activeConsumerID)
+        if !hasObservedQuotaWindowVisibility { hasObservedQuotaWindowVisibility = true }
         guard isWindowVisibleForOrdering != isVisible else { return }
         isWindowVisibleForOrdering = isVisible
         if !isVisible {
@@ -4050,6 +4056,7 @@ private struct HUDLimitsRowsPanel: View {
     /// Shared Quota Meter-only filter. The parent owns the `@AppStorage` binding
     /// so toolbar changes rebuild this panel immediately.
     @Binding var hiddenProvidersRaw: String
+    var quotaWindowVisible = false
     /// OpenCode session rates: this panel reports what it shows and draws the
     /// sampler's snapshot. Injectable for tests.
     var rateStore: OpenCodeRateStore = .shared
@@ -4057,6 +4064,15 @@ private struct HUDLimitsRowsPanel: View {
     @Environment(\.quotaStripExpanded) private var stripExpanded
     /// This surface's identity in the rate store's demand.
     @State private var rateSurfaceID = UUID()
+    @ObservedObject private var antigravityQuotaStore = AntigravityQuotaStore.shared
+    @AppStorage(PreferencesKey.antigravityUsageEnabled) private var antigravityUsageEnabled = false
+    @AppStorage(PreferencesKey.Agents.antigravityEnabled) private var antigravityAgentEnabled = true
+    @AppStorage(AntigravityCLISettings.Keys.binaryOverride) private var antigravityBinaryOverride = ""
+
+    private var antigravityQuotaDemand: String? {
+        guard quotaWindowVisible, providerShown(.antigravity), stripExpanded != false else { return nil }
+        return antigravityBinaryOverride
+    }
 
     /// Whether this surface draws OpenCode rates at all (Always Off, collapsed strip).
     private var showsOpenCodeRates: Bool {
@@ -4077,6 +4093,7 @@ private struct HUDLimitsRowsPanel: View {
         switch provider {
         case .codex: return codexAgentEnabled && codexUsageEnabled
         case .claude: return claudeAgentEnabled && claudeUsageEnabled
+        case .antigravity: return antigravityAgentEnabled && antigravityUsageEnabled
         }
     }
 
@@ -4372,7 +4389,7 @@ private struct HUDLimitsRowsPanel: View {
         Group {
             // OpenCode-only: the group renders alone. "Usage tracking is off" is about
             // quota sections, which the OpenCode group does not need.
-            if rows.isEmpty && openCodeGroup == nil {
+            if rows.isEmpty && openCodeGroup == nil && !providerShown(.antigravity) {
                 emptyRow
             } else {
                 VStack(spacing: 0) {
@@ -4426,10 +4443,20 @@ private struct HUDLimitsRowsPanel: View {
                         }
                         runwayBlock(for: entry.source)
                     }
+                    if providerShown(.antigravity) {
+                        if !rows.isEmpty {
+                            Divider().padding(.top, 7)
+                        }
+                        AntigravityQuotaSection(store: antigravityQuotaStore,
+                                                showUsed: mode == .used,
+                                                enlarged: quotaMeterEnlarged,
+                                                now: clockNow)
+                    }
                     // Last, and inside the measured region, so its height reaches
                     // `limitsWindowHeight`.
                     if let openCodeGroup {
-                        HUDOpenCodeSessionsGroup(model: openCodeGroup, showsGroupSeparator: !rows.isEmpty)
+                        HUDOpenCodeSessionsGroup(model: openCodeGroup,
+                                                showsGroupSeparator: !rows.isEmpty || providerShown(.antigravity))
                     }
                 }
             }
@@ -4450,7 +4477,13 @@ private struct HUDLimitsRowsPanel: View {
         .onChange(of: openCodeRateDemand, initial: true) { _, demand in
             rateStore.setDemand(rateSurfaceID, demand)
         }
-        .onDisappear { rateStore.setDemand(rateSurfaceID, nil) }
+        .onChange(of: antigravityQuotaDemand, initial: true) { _, demand in
+            antigravityQuotaStore.setDemand(rateSurfaceID, binaryOverride: demand)
+        }
+        .onDisappear {
+            rateStore.setDemand(rateSurfaceID, nil)
+            antigravityQuotaStore.setDemand(rateSurfaceID, binaryOverride: nil)
+        }
     }
 
     @ViewBuilder
@@ -4818,7 +4851,7 @@ private struct HUDProviderVisibilityPopover: View {
                 Image(systemName: "info.circle")
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
-                Text("Choose which usage sections appear here. Tracking continues while a section is hidden.")
+                Text("Choose which usage sections appear here. Antigravity refreshes while its section is visible.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
