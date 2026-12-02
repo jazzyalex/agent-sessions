@@ -19,3 +19,4 @@
 {"step_index":0,"source":"[trimmed for fixture]","type":"GENERIC","status":"[trimmed for fixture]","created_at":"[trimmed for fixture]","content":"[trimmed for fixture]","truncated_fields":["content"]}
 {"step_index":0,"source":"[trimmed for fixture]","type":"PLANNER_RESPONSE","status":"[trimmed for fixture]","created_at":"[trimmed for fixture]","input_tokens":0,"cache_read_tokens":0,"output_tokens":0,"thinking":"[trimmed for fixture]","tool_calls":[{"name":"[trimmed for fixture]","args":{}}],"model":"gemini-3.8-flash-medium"}
 {"step_index":0,"source":"[trimmed for fixture]","type":"GENERIC","status":"[trimmed for fixture]","error":"[trimmed for fixture]","created_at":"[trimmed for fixture]","content":"[trimmed for fixture]"}
+{"step_index":0,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","error":"[trimmed for fixture]","created_at":"2026-12-01T00:00:00Z","content":"[trimmed for fixture]"}

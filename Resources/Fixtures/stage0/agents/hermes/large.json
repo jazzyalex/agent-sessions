@@ -48,6 +48,7 @@
         {
           "id": "call_001",
           "call_id": "call_001",
+          "_codex_output_index": 0,
           "response_item_id": "rs_001",
           "type": "function",
           "function": {

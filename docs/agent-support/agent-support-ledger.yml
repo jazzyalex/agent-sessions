@@ -9,6 +9,20 @@
 # - Claude + Codex include separate "usage/limits" channels which must be monitored.
 #
 entries:
+  - agent_sessions_version: "7.0.1+unreleased"
+    as_of_date_utc: "2026-12-02"
+    as_of_commit: "191765aa"
+    note: "Seven latest stable builds and the installed DeepSeek Harness prerelease passed native tool-session and weekly checks. Production replay read 70 sessions across Codex, Claude, Copilot, Kimi and OpenCode with zero parse failures or empty transcripts. The matrix records holds for current builds without complete verification."
+    report: "scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json"
+    verified:
+      codex: {"sessions":{"max_verified_version":"0.172.0","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002251-894770Z-p1299-prebump/report.json"]},"usage_limits":{"max_verified_version":"0.172.0","scope":"Codex status and session usage","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json"]}}
+      claude: {"sessions":{"max_verified_version":"2.1.334","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002657-318613Z-p4115-prebump/report.json"]},"usage_limits":{"max_verified_version":"2.1.334","scope":"Claude status and authenticated usage","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json"]}}
+      antigravity: {"sessions":{"max_verified_version":"1.5.21","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002252-250632Z-p1332-prebump/report.json"]}}
+      copilot: {"sessions":{"max_verified_version":"1.0.118","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002657-318613Z-p4115-prebump/report.json"]}}
+      hermes: {"sessions":{"max_verified_version":"0.23.5","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002657-318613Z-p4115-prebump/report.json"]}}
+      pi: {"sessions":{"max_verified_version":"1.7.0","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002251-894770Z-p1299-prebump/report.json"]}}
+      kimi: {"sessions":{"max_verified_version":"2.8.1","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002656-855507Z-p4085-prebump/report.json"]}}
+      deepseek_harness: {"sessions":{"max_verified_version":"0.2.2-rc.5","scope":"installed prerelease native compressed v4 tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002252-070924Z-p1301-prebump/report.json"]}}
   - agent_sessions_version: "6.5+unreleased"
     as_of_date_utc: "2026-11-17"
     as_of_commit: "579521c9"

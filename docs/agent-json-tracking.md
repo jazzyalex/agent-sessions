@@ -18,6 +18,10 @@ Update this file when:
 
 ## Upstream Version Check Log
 
+### 2026-12-01 — stable CLI and format sweep
+
+Native tool sessions cleared the latest stable Codex, Claude Code, Antigravity, Copilot, Hermes, Pi and Kimi builds. The installed DeepSeek Harness 0.2.2-rc.5 prerelease passed, and upstream 0.2.3-alpha.3 remains unverified. Redacted fixtures cover Codex compaction and inherited-session metadata, Claude provenance and request metadata, Antigravity system errors, Copilot context and tool inventory records, Hermes tool-call metadata, Kimi reply-model fields, and Cline terminal markers from retained sessions. Copilot cache-prefix route names are excluded from schema keys. Codex status, Claude status, and authenticated Claude usage passed. OpenCode, OpenClaw, Cursor, Grok, and Cline retain dated holds, and Devin and fx remain steward-owned. Evidence `scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json`. The two served manifests and bundled table preserve GPT-5.6 Sol promotional prices through November 30 and restore its list price on December 1. Gemini 4 Neon Standard pricing covers the two observed Antigravity effort variants.
+
 ### 2026-11-17 — DeepSeek Harness prerelease follow-up
 
 DeepSeek Harness advanced from `0.2.2-rc.1` to `0.2.2-rc.4`. The fresh compressed v4 session contained 31 events, including one tool call and one result, and matched the existing baseline with zero parse errors. Production replay verified discovery, transcript rendering data, and recorded usage. The scoped weekly check matched the installed and upstream versions and cleared the prerelease hold. Evidence `scripts/probe_scan_output/agent_watch/20261117-233403-170456Z-p10678-prebump/report.json` and `scripts/probe_scan_output/agent_watch/20261117-233423-785083Z-p10734/report.json`.

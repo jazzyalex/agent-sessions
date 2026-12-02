@@ -23,6 +23,10 @@
       "version": "3.0.62"
     },
     "source": "cli",
+    "terminal_marker": "[trimmed for fixture]",
+    "terminal_marker_at": "2026-09-15T21:22:44.000Z",
+    "terminal_marker_pid": 4242,
+    "terminal_marker_source": "[trimmed for fixture]",
     "provider": "cline",
     "model": "poolside/laguna-s-2.1:free",
     "enableTools": true,

@@ -16,10 +16,11 @@ final class Stage0GoldenFixturesTests: XCTestCase {
         let codex = "agents/codex/small.jsonl", claude = "agents/claude/small.jsonl"
         let claudeDrift = "agents/claude/schema_drift.jsonl"
         let copilot = "agents/copilot/small.jsonl", copilotDrift = "agents/copilot/schema_drift.jsonl"
+        let antigravity = "agents/antigravity/cli_small.jsonl"
         let rows: [(path: String, marker: String, kind: SessionEventKind?, why: String)] = [
             // Codex
             (codex, "\"type\":\"realtime_item\"", .meta, "realtime markers (0.167) are not messages"),
-            (codex, "\"encrypted_content\":\"[trimmed for fixture]\",\"status\"", .assistant, "an encrypted reply (0.167) still reads as a reply"),
+            (codex, #""type":"response_item","payload":{"type":"message","encrypted_content":"[trimmed for fixture]","status""#, .assistant, "an encrypted reply (0.167) still reads as a reply"),
             (codex, "\"call-enc-1\"", .tool_call, "a function_call with encrypted_content (0.164) stays a tool call"),
             (codex, "\"type\":\"world_state\"", .meta, "world_state snapshots (0.144, object model 0.164) are not messages"),
             (codex, "\"type\":\"item_completed\"", .meta, "item_completed lifecycle (0.151) is not a prompt"),
@@ -35,15 +36,21 @@ final class Stage0GoldenFixturesTests: XCTestCase {
             (claude, "\"type\":\"artifact-comment-monitor\"", .meta, "artifact monitors (2.1.251) are not messages"),
             (claude, "\"type\":\"api-request", nil, "request-log records (2.1.303) produce no events"),
             (claude, "\"savedCopyFraming\"", .meta, "saved file framing remains attachment metadata"),
+            (claude, "\"type\":\"data-flow-records\"", .meta, "data flow records are metadata"),
+            (claude, "\"type\":\"data-flow-incomplete\"", .meta, "incomplete data flow markers are metadata"),
+            (claude, "\"type\":\"derived-from\"", .meta, "session provenance is metadata"),
             (claudeDrift, "\"type\":\"attachment\"", .meta, "attachments are metadata"),
             (claudeDrift, "\"type\":\"permission-mode\"", .meta, "permission-mode markers are metadata"),
             (claudeDrift, "\"type\":\"mode\"", .meta, "mode markers (2.1.211) are never blank events"),
             (claudeDrift, "\"subtype\":\"stop_hook_summary\"", .meta, "stop-hook summaries are metadata"),
             // Copilot
             (copilot, "\"type\":\"instruction.update\"", .meta, "runtime instructions (1.0.107) are not user prompts"),
+            (copilot, "\"type\":\"session.context_changed\"", .meta, "context changes are metadata"),
+            (copilot, "\"type\":\"session.tool_baseline\"", .meta, "the available tool list records no calls"),
             (copilotDrift, "\"type\":\"session.shutdown\"", .meta, "shutdown summaries are metadata"),
             (copilotDrift, "\"type\":\"session.auto_mode_resolved\"", .meta, "auto-model selection (1.0.65) is metadata"),
             (copilotDrift, "\"type\":\"session.usage_checkpoint\"", .meta, "usage checkpoints (1.0.65) are metadata"),
+            (antigravity, "\"type\":\"ERROR_MESSAGE\"", .meta, "system errors are metadata"),
         ]
         var parsed: [String: Session] = [:]
         for row in rows {
@@ -51,9 +58,15 @@ final class Stage0GoldenFixturesTests: XCTestCase {
             let text = try String(contentsOf: url, encoding: .utf8)
             XCTAssertTrue(text.contains(row.marker), "\(row.path) lost its \(row.marker) record")
             if parsed[row.path] == nil {
-                parsed[row.path] = row.path.contains("/codex/") ? SessionIndexer().parseFileFull(at: url)
-                    : row.path.contains("/claude/") ? ClaudeSessionParser.parseFileFull(at: url)
-                    : CopilotSessionParser.parseFileFull(at: url)
+                if row.path == antigravity {
+                    parsed[row.path] = AntigravitySessionParser.parseFileFull(at: url)
+                } else if row.path.contains("/codex/") {
+                    parsed[row.path] = SessionIndexer().parseFileFull(at: url)
+                } else if row.path.contains("/claude/") {
+                    parsed[row.path] = ClaudeSessionParser.parseFileFull(at: url)
+                } else {
+                    parsed[row.path] = CopilotSessionParser.parseFileFull(at: url)
+                }
             }
             let full = try XCTUnwrap(parsed[row.path], row.path)
             let events = full.events.filter { decodedRaw($0).contains(row.marker) }
