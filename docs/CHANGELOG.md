@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [7.0.2] - 2026-12-02
+
 ### Highlights
 
 - **The Desktop Quota Meter reopens without crashing.** It restores a usable size on the saved display when you switch back from Notch or relaunch. Drag the meter to move it, including while pinned. After updating, use View → Quota Meter to reopen a previously unpinned meter if needed. Based on #104 by @nostitos.
