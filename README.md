@@ -9,7 +9,7 @@ Search local conversations from [Codex](https://jazzyalex.github.io/agent-sessio
 Open source. Your session history stays on your Mac. No telemetry.
 
 <p align="center">
-  <a href="https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.1/AgentSessions-7.0.1.dmg"><b>Download Agent Sessions 7.0.1</b></a>
+  <a href="https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.2/AgentSessions-7.0.2.dmg"><b>Download Agent Sessions 7.0.2</b></a>
   ·
   <a href="https://jazzyalex.github.io/agent-sessions/?campaign=github&ref=readme-demo">See the product page</a>
   ·
@@ -26,7 +26,7 @@ Requires macOS 14 or later.
 
 ## Install
 
-Open [AgentSessions-7.0.1.dmg](https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.1/AgentSessions-7.0.1.dmg) and drag **Agent Sessions.app** into Applications, or install with Homebrew.
+Open [AgentSessions-7.0.2.dmg](https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.2/AgentSessions-7.0.2.dmg) and drag **Agent Sessions.app** into Applications, or install with Homebrew.
 
 ```bash
 brew install --cask jazzyalex/agent-sessions/agent-sessions
@@ -47,7 +47,7 @@ Updates are signed, notarized, and delivered through Sparkle.
 
 ## What's new
 
-- [7.0.2](docs/CHANGELOG.md#702---2026-12-02) fixes the Desktop Quota Meter crash and verifies newer session formats across eight agents.
+- [7.0.2](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0.2) fixes the Desktop Quota Meter crash and verifies newer session formats across eight agents.
 - [7.0.1](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0.1) restores OpenCode 2.4.1 replies, ranks search results with excerpts, and lets you compare effort settings and open their transcripts in Economics.
 - [7.0](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0) verifies search coverage across local agent history, keeps large transcripts smoother, and adds Economics to Analytics.
 
