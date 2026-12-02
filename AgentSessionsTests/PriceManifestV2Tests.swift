@@ -712,6 +712,40 @@ final class PriceManifestV2Tests: XCTestCase {
         }
     }
 
+    func testBundledSolRatesPreserveThePromotionAndRestoreListPricing() throws {
+        let snapshot = RunwayPriceTable.makeForTesting().snapshot()
+        for slug in ["gpt-5.6-sol", "gpt-5.6", "codex-auto-review"] {
+            let row = try XCTUnwrap(snapshot.price(forModel: slug))
+            let launch = row.effective(at: utc("2026-08-20T23:59:59Z"))
+            XCTAssertEqual(launch.outputPerMTok, 30, slug)
+            let promoStart = row.effective(at: utc("2026-08-21T00:00:00Z"))
+            XCTAssertEqual(promoStart.outputPerMTok, 20, slug)
+            let promoEnd = row.effective(at: utc("2026-11-30T23:59:59Z"))
+            XCTAssertEqual([promoEnd.inputPerMTok, promoEnd.cachedInputPerMTok, promoEnd.outputPerMTok],
+                           [4, 0.4, 20], slug)
+            XCTAssertEqual(promoEnd.cacheWritePerMTok, 5, slug)
+            XCTAssertEqual(promoEnd.cacheWrite1hPerMTok, 10, slug)
+            let restored = row.effective(at: utc("2026-12-01T00:00:00Z"))
+            XCTAssertEqual([restored.inputPerMTok, restored.cachedInputPerMTok, restored.outputPerMTok],
+                           [5, 0.5, 30], slug)
+            XCTAssertEqual(restored.cacheWritePerMTok, 6.25, slug)
+            XCTAssertEqual(restored.cacheWrite1hPerMTok, 12.5, slug)
+            XCTAssertEqual(restored.longContext?.thresholdInputTokens, 272_000, slug)
+        }
+    }
+
+    func testBundledGeminiNeonEffortSlugsResolveToStandardRates() throws {
+        let snapshot = RunwayPriceTable.makeForTesting().snapshot()
+        for slug in ["gemini-4-neon-medium", "gemini-4-neon-xhigh"] {
+            let price = try XCTUnwrap(snapshot.resolvedPrice(forModel: slug)).price
+            XCTAssertEqual([price.inputPerMTok, price.cachedInputPerMTok, price.outputPerMTok],
+                           [3, 0.15, 15], slug)
+            XCTAssertNil(price.cacheWritePerMTok, slug)
+            XCTAssertNil(price.longContext, slug)
+        }
+        XCTAssertNil(snapshot.resolvedPrice(forModel: "MODEL_PLACEHOLDER_M533"))
+    }
+
     /// The row shape shipped in 6.1.1 and earlier, which knows nothing of `periods`.
     /// JSONDecoder skips unknown keys, so those clients must still decode the served
     /// manifest, accept every row, and keep the row's own (2026) Gemini rates.

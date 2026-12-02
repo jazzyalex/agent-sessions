@@ -4793,12 +4793,12 @@ final class CodexUsageParserTests: XCTestCase {
         XCTAssertNil(t.price(forModel: "claude-sonnet-5-preview"), "unrecognized Claude suffixes must fail closed")
         XCTAssertNil(t.price(forModel: "claude-opus-50"), "a version-like suffix is not an approved alias")
         // Codex tiers price distinctly via longest-prefix.
-        XCTAssertEqual(t.price(forModel: "gpt-5.6-sol")?.outputPerMTok, 20.0)
+        XCTAssertEqual(t.price(forModel: "gpt-5.6-sol")?.outputPerMTok, 30.0)
         XCTAssertEqual(t.price(forModel: "gpt-5.6-terra")?.outputPerMTok, 12.0)
         XCTAssertEqual(t.price(forModel: "gpt-5.6-luna")?.outputPerMTok, 1.2)
         XCTAssertEqual(t.price(forModel: "gpt-5.6-luna")?.cachedInputPerMTok, 0.02)
         XCTAssertEqual(t.price(forModel: "gpt-5.4-mini")?.inputPerMTok, 0.75)        // longer prefix beats gpt-5.4
-        XCTAssertEqual(t.price(forModel: "gpt-5.6-sol-2026-09-03")?.inputPerMTok, 4.0)
+        XCTAssertEqual(t.price(forModel: "gpt-5.6-sol-2026-09-03")?.inputPerMTok, 5.0)
         XCTAssertNil(t.price(forModel: "gpt-5-codex"), "unknown GPT variants fail closed")
         XCTAssertNil(t.price(forModel: "gpt-5.6-sol-pro"), "a suffix is not necessarily a dated snapshot")
         XCTAssertNil(t.price(forModel: "totally-unknown-model"))
@@ -4987,11 +4987,11 @@ final class CodexUsageParserTests: XCTestCase {
         let price = RunwayPriceTable.makeForTesting().price(forModel: "gpt-5.6-sol")
         let base = price?.rates(for: .standard, contextInputTokens: 272_000)
         let long = price?.rates(for: .standard, contextInputTokens: 272_001)
-        XCTAssertEqual(base?.inputPerMTok, 4)
-        XCTAssertEqual(base?.outputPerMTok, 20)
-        XCTAssertEqual(long?.inputPerMTok, 8)
-        XCTAssertEqual(long?.cachedInputPerMTok, 0.8)
-        XCTAssertEqual(long?.outputPerMTok, 30)
+        XCTAssertEqual(base?.inputPerMTok, 5)
+        XCTAssertEqual(base?.outputPerMTok, 30)
+        XCTAssertEqual(long?.inputPerMTok, 10)
+        XCTAssertEqual(long?.cachedInputPerMTok, 1)
+        XCTAssertEqual(long?.outputPerMTok, 45)
         XCTAssertEqual(price?.rates(for: .standard, contextInputTokens: nil),
                        price?.rates(for: .standard),
                        "the shared table preserves base-rate access for runway consumers")
@@ -5000,11 +5000,11 @@ final class CodexUsageParserTests: XCTestCase {
     func testEveryGPT56CodexTierUsesTheLongContextPolicy() {
         let table = RunwayPriceTable.makeForTesting()
         let expected: [String: Double] = [
-            "gpt-5.6-sol": 8,
-            "gpt-5.6": 8,
+            "gpt-5.6-sol": 10,
+            "gpt-5.6": 10,
             "gpt-5.6-terra": 4,
             "gpt-5.6-luna": 0.4,
-            "codex-auto-review": 8
+            "codex-auto-review": 10
         ]
         for (model, inputRate) in expected {
             XCTAssertEqual(table.price(forModel: model)?
@@ -5035,7 +5035,7 @@ final class CodexUsageParserTests: XCTestCase {
         let rates = try XCTUnwrap(price.rates(for: .standard, contextInputTokens: 205_313))
         XCTAssertEqual(rates.dollars(input: 897, cachedInput: 204_416, output: 505,
                                      cacheWrite5m: 0, cacheWrite1h: 0),
-                       0.095_454_4, accuracy: 0.000_000_1)
+                       0.121_843, accuracy: 0.000_000_1)
     }
 
     func testDollarSnapshotPricesPerTypeIncludingCache() {
@@ -5343,10 +5343,10 @@ final class CodexUsageParserTests: XCTestCase {
                        "each path must keep its own model, not collapse to the first")
         XCTAssertEqual(activity?.outputPerSecond ?? 0, 20, accuracy: 0.001, "totals still sum both paths")
 
-        // sol out $20/MTok, luna out $1.20/MTok → 10*20 + 10*1.2, NOT 20*20.
+        // Sol output is $30/MTok and Luna is $1.20/MTok. Price ten tokens per second at each rate.
         let table = RunwayPriceTable.makeForTesting()
-        let expected: Double = (10.0 * 20.0 + 10.0 * 1.2) / 1_000_000.0 * 3600.0
-        let blended: Double = (20.0 * 20.0) / 1_000_000.0 * 3600.0
+        let expected: Double = (10.0 * 30.0 + 10.0 * 1.2) / 1_000_000.0 * 3600.0
+        let blended: Double = (20.0 * 30.0) / 1_000_000.0 * 3600.0
         let rate = CodexRunwayCalculator.dollarsPerHour(for: activity!, prices: table.snapshot(), source: .codex)
         XCTAssertEqual(rate ?? 0, expected, accuracy: 1e-9)
         XCTAssertLessThan(rate ?? 0, blended, "blending the child into the parent's model overstates cost")
@@ -5675,7 +5675,7 @@ final class CodexUsageParserTests: XCTestCase {
         XCTAssertEqual(activity.outputPerSecond, outputPerSecond, accuracy: 0.000_001)
 
         let expectedDollarsPerHour = (
-            freshPerSecond * 4 + cachedPerSecond * 0.4 + outputPerSecond * 20
+            freshPerSecond * 5 + cachedPerSecond * 0.5 + outputPerSecond * 30
         ) / 1_000_000 * 3_600
         let dollarsPerHour = try XCTUnwrap(CodexRunwayCalculator.dollarsPerHour(
             for: activity, prices: RunwayPriceTable.makeForTesting().snapshot(), source: .codex))

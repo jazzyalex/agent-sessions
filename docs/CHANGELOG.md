@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Bug Fixes
+
+- Economics and Session Runway use GPT-5.6 Sol's restored list rates from December 1, 2026 and preserve the promotional rates for sessions in the promotion window.
+
+### Improvements
+
+- Economics can estimate Antigravity sessions that report Gemini 4 Neon with Medium or Extra High reasoning effort.
+
 ## [7.0.1] - 2026-11-24
 
 ### Highlights

@@ -14,6 +14,7 @@ final class TelemetryCostCalculatorTests: XCTestCase {
     }
 
     private let oneMillion = 1_000_000
+    private let restoredSolDate = Date(timeIntervalSince1970: 1_796_126_400) // 2026-12-01 12:00 UTC
 
     private func slice(_ model: String?, speed: String = "standard",
                        fresh: Int = 0, cacheRead: Int = 0, write5m: Int = 0,
@@ -110,17 +111,17 @@ final class TelemetryCostCalculatorTests: XCTestCase {
         let t = table()
         let result = TelemetryCostCalculator.price(
             events: [
-                event("gpt-5.6-sol", input: 200_000, context: 200_000),
-                event("gpt-5.6-sol", input: 300_000, context: 300_000)
+                event("gpt-5.6-sol", input: 200_000, context: 200_000, observedAt: restoredSolDate),
+                event("gpt-5.6-sol", input: 300_000, context: 300_000, observedAt: restoredSolDate)
             ],
             fallbackSlices: [],
             priceTable: t)
-        // $0.80 at the base $4/MTok + $2.40 at the long-context $8/MTok.
-        XCTAssertEqual(try XCTUnwrap(result.estimate.apiEquivalentUSD), 3.2, accuracy: 0.000001)
+        // $1 at the base $5/MTok + $3 at the long-context $10/MTok.
+        XCTAssertEqual(try XCTUnwrap(result.estimate.apiEquivalentUSD), 4, accuracy: 0.000001)
         XCTAssertEqual(result.events.map(\.priceTableRevision), [t.revision, t.revision])
         XCTAssertEqual(result.events.map(\.priceManifestFingerprint),
                        [t.manifestFingerprint, t.manifestFingerprint])
-        XCTAssertEqual(result.events.compactMap(\.apiEquivalentUSD).reduce(0, +), 3.2, accuracy: 0.000001)
+        XCTAssertEqual(result.events.compactMap(\.apiEquivalentUSD).reduce(0, +), 4, accuracy: 0.000001)
     }
 
     // MARK: - Rollups and long-context tiers
@@ -233,36 +234,37 @@ final class TelemetryCostCalculatorTests: XCTestCase {
 
     func testCodexStyleAsymmetricComponentsDoNotDoubleCountInput() throws {
         // A raw Codex input total of 100k with 25k cached reads normalizes to
-        // 75k fresh input + 25k cache write + 10k output. At gpt-5.6's $4/$5/$20
-        // rates that is (75k*4 + 25k*5 + 10k*20) / 1M = $0.625.
+        // 75k fresh input + 25k cache write + 10k output. At the restored Sol rates,
+        // (75k*5 + 25k*6.25 + 10k*30) / 1M = $0.83125.
         let result = TelemetryCostCalculator.price(
             events: [event("gpt-5.6", input: 75_000, context: 100_000,
-                           cacheWrite5m: 25_000, output: 10_000)],
+                           cacheWrite5m: 25_000, output: 10_000, observedAt: restoredSolDate)],
             fallbackSlices: [], priceTable: table())
-        XCTAssertEqual(try XCTUnwrap(result.estimate.apiEquivalentUSD), 0.625, accuracy: 0.000000001)
+        XCTAssertEqual(try XCTUnwrap(result.estimate.apiEquivalentUSD), 0.83125, accuracy: 0.000000001)
     }
 
     func testDescendantEvidenceIsPricedButExcludedFromSessionTotal() throws {
         let result = TelemetryCostCalculator.price(
             events: [
-                event("gpt-5.6-sol", input: 100_000, context: 100_000),
-                event("gpt-5.6-sol", input: 200_000, context: 200_000, ownership: .descendant)
+                event("gpt-5.6-sol", input: 100_000, context: 100_000, observedAt: restoredSolDate),
+                event("gpt-5.6-sol", input: 200_000, context: 200_000,
+                      ownership: .descendant, observedAt: restoredSolDate)
             ],
             fallbackSlices: [],
             priceTable: table())
-        XCTAssertEqual(try XCTUnwrap(result.estimate.apiEquivalentUSD), 0.4, accuracy: 0.000001)
-        XCTAssertEqual(try XCTUnwrap(result.events[1].apiEquivalentUSD), 0.8, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(result.estimate.apiEquivalentUSD), 0.5, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(result.events[1].apiEquivalentUSD), 1.0, accuracy: 0.000001)
     }
 
     func testUnpricedDescendantDoesNotPoisonSessionTotal() throws {
         let result = TelemetryCostCalculator.price(
             events: [
-                event("gpt-5.6-sol", input: 100_000, context: 100_000),
+                event("gpt-5.6-sol", input: 100_000, context: 100_000, observedAt: restoredSolDate),
                 event("mystery-model-9", input: 100_000, context: 100_000, ownership: .descendant)
             ],
             fallbackSlices: [],
             priceTable: table())
-        XCTAssertEqual(try XCTUnwrap(result.estimate.apiEquivalentUSD), 0.4, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(result.estimate.apiEquivalentUSD), 0.5, accuracy: 0.000001)
         XCTAssertTrue(result.estimate.unpricedModels.isEmpty)
         XCTAssertNil(result.events[1].apiEquivalentUSD)
     }

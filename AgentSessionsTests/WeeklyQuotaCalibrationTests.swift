@@ -6,7 +6,8 @@ import Dispatch
 /// guards that make `Wk` an honest estimate rather than a plausible-looking number.
 final class WeeklyQuotaCalibrationTests: XCTestCase {
 
-    private let t0 = Date(timeIntervalSince1970: 3_000_000)
+    // These fixtures use the GPT-5.6 Sol promotional output rate of $20/MTok.
+    private let t0 = Date(timeIntervalSince1970: 1_789_473_600) // 2026-09-15 12:00 UTC
 
     private func scope(priceRevision: Int = 1,
                        account: String? = "acct-1",
@@ -1828,7 +1829,8 @@ final class WeeklyQuotaBootstrapCacheTests: XCTestCase {
         }
     }
 
-    private let t0 = Date(timeIntervalSince1970: 3_000_000)
+    // These fixtures use the GPT-5.6 Sol promotional output rate of $20/MTok.
+    private let t0 = Date(timeIntervalSince1970: 1_789_473_600) // 2026-09-15 12:00 UTC
     private let codexAccountID = "account-a"
     private var codexAccountHash: String {
         WeeklyQuotaCalibrationScope.hashAccount(codexAccountID)!
