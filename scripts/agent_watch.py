@@ -1217,7 +1217,7 @@ _NESTED_OPAQUE_KEYS: dict[str, set[str]] = {
     # by SESSION UUID, which `_redact` would write into the fixture as a key.
     "copilot": {
         "modelMetrics", "arguments", "toolArgs", "properties", "metrics", "models",
-        "toolCounts", "agentMetrics", "variables", "usageAccountingWatermarks",
+        "toolCounts", "agentMetrics", "variables", "usageAccountingWatermarks", "prefixes",
     },
     # `changes` is keyed by ABSOLUTE FILE PATH — walking it both invents a new bucket
     # per edited file (permanent phantom drift) and writes the user's real paths into
@@ -6320,12 +6320,16 @@ def _classify_prebump_failure(entry: dict[str, Any]) -> str:
     if any(token in detail for token in ("not logged in", "not signed in", "session expired", "session has expired",
                                          "no authentication", "authentication_failed", "/login", "auth login",
                                          "oauth token refresh failed", "oauth refresh failed for ",
-                                         "refresh_token_reused")):
+                                         "refresh_token_reused", "requires re-authentication",
+                                         "authentication required")):
         return "auth_failed"
-    if "openclaw config is invalid" in detail:
+    if "openclaw config is invalid" in detail or (
+        "openclaw agent database" in detail and "run openclaw doctor --fix to upgrade" in detail
+    ):
         return "config_error"
     if any(token in detail for token in ("model_unavailable", "model is no longer available", "unknown model",
-                                         "modelnotfounderror", "model not found", "model has been removed")):
+                                         "modelnotfounderror", "model not found", "model has been removed",
+                                         "model unavailable:")):
         return "model_unavailable"
     if "timeout" in detail:
         return "timeout"

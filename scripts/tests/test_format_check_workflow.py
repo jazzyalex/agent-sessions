@@ -231,8 +231,12 @@ def test_structured_failure_outranks_unknown_model_text(tmp_path, error, categor
     ("HTTP 429: account limit; unknown model", "quota_failed"),
     ("HTTP429: model is no longer available", "quota_failed"),
     ("unknown model; previous token count 429", "model_unavailable"),
+    ('{"error":{"type":"provider.no-route","message":"Model unavailable: provider/model"}}', "model_unavailable"),
+    ("Authentication required. Please run agent login first. Model unavailable: provider/model", "auth_failed"),
+    ("cline requires re-authentication.", "auth_failed"),
+    ("OpenClaw agent database uses schema version 38; run openclaw doctor --fix to upgrade it", "config_error"),
 ])
-def test_quota_diagnostic_prevents_fallback_without_matching_token_counts(tmp_path, detail, expected):
+def test_prebump_diagnostics_gate_model_fallback(tmp_path, detail, expected):
     out = tmp_path / "out"
     out.write_text(detail)
     assert watch._classify_prebump_failure({"error": "driver failed", "stdout_file": str(out)}) == expected

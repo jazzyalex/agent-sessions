@@ -64,6 +64,15 @@ def test_opaque_keys_are_recorded_but_never_walked(tmp_path):
     assert not [k for k in keys if "/Users/" in k]
 
 
+def test_copilot_cache_prefixes_are_named_but_route_keys_are_opaque(tmp_path):
+    p = _write(tmp_path, [{"type": "session.usage_checkpoint", "data": {
+        "promptCacheBreakState": {"prefixes": {"first_party:responses:example": {"count": 1}}},
+    }}])
+    keys = agent_watch._schema_fingerprint_for_agent("copilot", p, max_lines=100)["type_keys"]
+    assert "prefixes" in keys["session.usage_checkpoint.data.promptCacheBreakState"]
+    assert "session.usage_checkpoint.data.promptCacheBreakState.prefixes" not in keys
+
+
 def test_qwen_function_args_is_named_but_never_walked(tmp_path):
     # systemPayload.uiEvent.function_args is the telemetry ECHO of a tool's own
     # parameter object, so its keys are whatever tool ran. Walking it made every new
