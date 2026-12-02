@@ -89,3 +89,42 @@ final class HUDLimitsResizeAnchorTests: XCTestCase {
         XCTAssertEqual(HUDLimitsContentHeight.clamped(10), 30, "the 30 pt minimum is unchanged")
     }
 }
+
+/// A runaway Quota Meter frame was autosaved, and restoring it crashed the app every time the
+/// window opened. Only the saved corner may come back; the size is the content's.
+final class HUDLimitsSavedFrameTests: XCTestCase {
+    private let externalVisibleFrame = CGRect(x: -1025, y: 1169, width: 3200, height: 1770)
+
+    func testRunawayFrameRestoresOnlyItsCorner() throws {
+        let saved = try XCTUnwrap(HUDLimitsSavedFrame.parse("-1025 -659 4503 2991 -1025 1169 3200 1770 "))
+        XCTAssertEqual(saved, CGRect(x: -1025, y: -659, width: 4503, height: 2991))
+        guard case .oversized = HUDLimitsSavedFrame.placementFrame(saved) else {
+            return XCTFail("The runaway frame must use corner-based display selection.")
+        }
+
+        let restored = HUDLimitsSavedFrame.restoredFrame(
+            saved: saved, size: CGSize(width: 417, height: 90), visibleFrame: externalVisibleFrame
+        )
+        XCTAssertEqual(restored, CGRect(x: -1025, y: 2242, width: 417, height: 90),
+                       "same top-left corner as before the runaway, at the content's size")
+    }
+
+    func testSavedFrameRejectsMalformedOrNonfiniteCoordinates() {
+        XCTAssertNil(HUDLimitsSavedFrame.parse("not a frame"))
+        XCTAssertNil(HUDLimitsSavedFrame.parse("invalid 0 417 90 0 0 1800 1169"))
+        XCTAssertNil(HUDLimitsSavedFrame.parse("0 0 417 inf 0 0 1800 1169"))
+        XCTAssertNil(HUDLimitsSavedFrame.parse("0 0 0 90"))
+    }
+
+    func testRestoredWindowStaysOnItsScreen() {
+        // Parked at the right edge of the monitor; the window must not hang off it.
+        let saved = CGRect(x: 2100, y: 1200, width: 417, height: 90)
+        guard case .window = HUDLimitsSavedFrame.placementFrame(saved) else {
+            return XCTFail("A regular sized frame must keep overlap-based display selection.")
+        }
+        let restored = HUDLimitsSavedFrame.restoredFrame(
+            saved: saved, size: CGSize(width: 417, height: 300), visibleFrame: externalVisibleFrame
+        )
+        XCTAssertEqual(restored, CGRect(x: 2175 - 417, y: 1169, width: 417, height: 300))
+    }
+}

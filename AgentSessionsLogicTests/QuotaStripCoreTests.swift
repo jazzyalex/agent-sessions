@@ -89,6 +89,36 @@ final class QuotaStripCoreTests: XCTestCase {
         XCTAssertEqual(QuotaMeterPlacementResolver.resolve(.automatic, screens: [external], floatingFrame: onBuiltin), .floating)
     }
 
+    func testSavedRunawayFrameUsesItsCornerAndLiveFrameUsesItsOverlap() {
+        let leftDisplay = PlacementScreen(id: 2, frame: CGRect(x: -1600, y: 0, width: 1600, height: 1200),
+                                          isBuiltin: false)
+        let screens = [builtin, leftDisplay]
+        let saved = CGRect(x: -100, y: 100, width: 4730, height: 800)
+        XCTAssertEqual(QuotaMeterPlacementResolver.resolve(.automatic, screens: screens,
+                                                           floatingFrame: nil, savedFloatingFrame: .oversized(saved)), .floating)
+        XCTAssertEqual(QuotaMeterPlacementResolver.resolve(.menuBar, screens: screens,
+                                                           floatingFrame: nil, savedFloatingFrame: .oversized(saved)), .strip(screenID: 2))
+        let live = CGRect(x: -100, y: 100, width: 417, height: 90)
+        XCTAssertEqual(QuotaMeterPlacementResolver.resolve(.automatic, screens: screens,
+                                                           floatingFrame: live, savedFloatingFrame: .oversized(saved)), .strip(screenID: 1))
+        XCTAssertEqual(QuotaMeterPlacementResolver.resolve(.automatic, screens: screens,
+                                                           floatingFrame: nil, savedFloatingFrame: .window(live)), .strip(screenID: 1))
+    }
+
+    func testSavedCornerAtScreenEdgeOrOffscreen() {
+        let screens = [builtin, external]
+        let boundary = CGRect(x: external.frame.minX, y: 1350, width: 417, height: 90)
+        XCTAssertEqual(QuotaMeterPlacementResolver.targetScreen(
+            for: .oversized(boundary), screens: screens, frame: \.frame
+        ), external)
+        let orphan = CGRect(x: 10000, y: 10000, width: 417, height: 200)
+        XCTAssertNil(QuotaMeterPlacementResolver.targetScreen(
+            for: .oversized(orphan), screens: screens, frame: \.frame
+        ))
+        XCTAssertEqual(QuotaMeterPlacementResolver.resolve(.automatic, screens: screens,
+                                                           floatingFrame: nil, savedFloatingFrame: .oversized(orphan)), .strip(screenID: 1))
+    }
+
     func testMenuBarStripsOnTargetEvenWithoutNotch() {
         XCTAssertEqual(QuotaMeterPlacementResolver.resolve(.menuBar, screens: [external], floatingFrame: nil), .strip(screenID: 2))
     }

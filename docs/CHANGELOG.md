@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Bug Fixes
 
+- Fixed a Quota Meter crash when reopening the Desktop window or switching back from Notch. The meter restores a usable size on the saved display and can be dragged from its background. After updating, use View → Quota Meter to reopen a previously unpinned meter if needed. Based on #104 by @nostitos.
 - Session Runway uses GPT-5.6 Sol's restored list rates from December 1, 2026. Economics uses the date of recorded usage to preserve promotional-period estimates.
 
 ### Improvements

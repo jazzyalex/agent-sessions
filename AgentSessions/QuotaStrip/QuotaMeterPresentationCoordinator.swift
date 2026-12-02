@@ -171,19 +171,17 @@ final class QuotaMeterPresentationCoordinator: ObservableObject {
             guard let id = QuotaStripController.displayID(screen) else { return nil }
             return PlacementScreen(id: id, frame: screen.frame, isBuiltin: CGDisplayIsBuiltin(id) != 0)
         }
-        return QuotaMeterPlacementResolver.resolve(choice, screens: screens, floatingFrame: floatingFrame(),
+        return QuotaMeterPlacementResolver.resolve(choice, screens: screens,
+                                                   floatingFrame: liveFloatingFrame(),
+                                                   savedFloatingFrame: HUDLimitsSavedFrame.saved(in: defaults)
+                                                       .map(HUDLimitsSavedFrame.placementFrame),
                                                    preferBuiltin: returnToBuiltinWhenBack)
     }
 
-    /// The floating window's live frame, else its autosaved frame.
-    private func floatingFrame() -> CGRect? {
-        if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == AppWindowRouter.cockpitWindowIdentifier }) {
-            return window.frame
-        }
-        guard let saved = defaults.string(forKey: "NSWindow Frame AgentCockpitHUDWindow.limits") else { return nil }
-        let parts = saved.split(separator: " ").compactMap { Double($0) }
-        guard parts.count >= 4 else { return nil }
-        return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
+    private func liveFloatingFrame() -> CGRect? {
+        NSApp.windows.first {
+            $0.isVisible && $0.identifier?.rawValue == AppWindowRouter.cockpitWindowIdentifier
+        }?.frame
     }
 
     private func reresolve(reason: String, userInitiated: Bool) {
