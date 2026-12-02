@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Bug Fixes
 
-- Economics and Session Runway use GPT-5.6 Sol's restored list rates from December 1, 2026 and preserve the promotional rates for sessions in the promotion window.
+- Session Runway uses GPT-5.6 Sol's restored list rates from December 1, 2026. Economics uses the date of recorded usage to preserve promotional-period estimates.
 
 ### Improvements
 

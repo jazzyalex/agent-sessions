@@ -14,6 +14,9 @@ entries:
     as_of_commit: "191765aa"
     note: "Seven latest stable builds and the installed DeepSeek Harness prerelease passed native tool-session and weekly checks. Production replay read 70 sessions across Codex, Claude, Copilot, Kimi and OpenCode with zero parse failures or empty transcripts. The matrix records holds for current builds without complete verification."
     report: "scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json"
+    replay:
+      evidence: "scripts/probe_scan_output/replay/20261201-format-sweep-counts.json"
+      scope: "Counts-only production replay across the five sources named above."
     verified:
       codex: {"sessions":{"max_verified_version":"0.172.0","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002251-894770Z-p1299-prebump/report.json"]},"usage_limits":{"max_verified_version":"0.172.0","scope":"Codex status and session usage","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json"]}}
       claude: {"sessions":{"max_verified_version":"2.1.334","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json","scripts/probe_scan_output/agent_watch/20261202-002657-318613Z-p4115-prebump/report.json"]},"usage_limits":{"max_verified_version":"2.1.334","scope":"Claude status and authenticated usage","evidence":["scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json"]}}

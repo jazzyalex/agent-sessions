@@ -6288,6 +6288,20 @@ def _latest_successful_prebump_evidence(
     return evidence
 
 
+def _prebump_opencode_errors(detail: str) -> list[dict[str, Any]]:
+    errors = []
+    for line in detail.splitlines():
+        if not line.lstrip().startswith("{"):
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("type") == "error" and isinstance(record.get("error"), dict):
+            errors.append(record["error"])
+    return errors
+
+
 def _classify_prebump_failure(entry: dict[str, Any]) -> str:
     error = str(entry.get("error") or "").lower()
     # Structured safety failures outrank noisy model diagnostics. Never retry them.
@@ -6313,10 +6327,18 @@ def _classify_prebump_failure(entry: dict[str, Any]) -> str:
             text = (head + b"\n" + tail).decode("utf-8", errors="replace")
         except OSError:
             continue
-        detail_parts.append(text.lower())
-    detail = "\n".join(detail_parts)
-    if re.search(r"\bhttp\s*429\b", detail):
+        detail_parts.append(text)
+    raw_detail = "\n".join(detail_parts)
+    detail = raw_detail.lower()
+    opencode_errors = _prebump_opencode_errors(raw_detail) if error.startswith("opencode_run_failed") else []
+    if re.search(r"\bhttp\s*(?:status\s+)?429\b", detail) or any(
+        item.get("status") == 429 or item.get("type") == "provider.free-limit" for item in opencode_errors
+    ):
         return "quota_failed"
+    if re.search(r"\bhttp\s*(?:status\s+)?(?:401|403)\b", detail) or any(
+        item.get("status") in (401, 403) or item.get("type") == "provider.auth" for item in opencode_errors
+    ):
+        return "auth_failed"
     if any(token in detail for token in ("not logged in", "not signed in", "session expired", "session has expired",
                                          "no authentication", "authentication_failed", "/login", "auth login",
                                          "oauth token refresh failed", "oauth refresh failed for ",
@@ -6327,20 +6349,28 @@ def _classify_prebump_failure(entry: dict[str, Any]) -> str:
         "openclaw agent database" in detail and "run openclaw doctor --fix to upgrade" in detail
     ):
         return "config_error"
-    if any(token in detail for token in ("model_unavailable", "model is no longer available", "unknown model",
-                                         "modelnotfounderror", "model not found", "model has been removed",
-                                         "model unavailable:")):
-        return "model_unavailable"
     if "timeout" in detail:
         return "timeout"
-    if "not_found" in detail or "not found" in detail:
-        return "cli_missing"
     if "discovery" in detail or "contract" in detail:
         return "discovery_contract_failed"
     if "config_gate" in detail or "hygiene" in detail:
         return "config_error"
     if "sandbox_breach" in detail:
         return "sandbox_breach"
+    if opencode_errors:
+        # Only the CLI's explicit no-route diagnostic proves this model cannot run.
+        if all(
+            item.get("type") == "provider.no-route"
+            and isinstance(item.get("message"), str)
+            and item["message"].startswith("Model unavailable:") for item in opencode_errors
+        ):
+            return "model_unavailable"
+        return "driver_failed"
+    if any(token in detail for token in ("model_unavailable", "model is no longer available", "unknown model",
+                                         "modelnotfounderror", "model not found", "model has been removed")):
+        return "model_unavailable"
+    if "not_found" in detail or "not found" in detail:
+        return "cli_missing"
     return "driver_failed"
 
 

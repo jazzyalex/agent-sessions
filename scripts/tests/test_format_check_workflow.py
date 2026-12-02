@@ -231,7 +231,7 @@ def test_structured_failure_outranks_unknown_model_text(tmp_path, error, categor
     ("HTTP 429: account limit; unknown model", "quota_failed"),
     ("HTTP429: model is no longer available", "quota_failed"),
     ("unknown model; previous token count 429", "model_unavailable"),
-    ('{"error":{"type":"provider.no-route","message":"Model unavailable: provider/model"}}', "model_unavailable"),
+    ("Model unavailable: provider/model", "driver_failed"),
     ("Authentication required. Please run agent login first. Model unavailable: provider/model", "auth_failed"),
     ("cline requires re-authentication.", "auth_failed"),
     ("OpenClaw agent database uses schema version 38; run openclaw doctor --fix to upgrade it", "config_error"),
@@ -240,6 +240,32 @@ def test_prebump_diagnostics_gate_model_fallback(tmp_path, detail, expected):
     out = tmp_path / "out"
     out.write_text(detail)
     assert watch._classify_prebump_failure({"error": "driver failed", "stdout_file": str(out)}) == expected
+
+
+@pytest.mark.parametrize("error,extra,calls,category", [
+    ({"type": "provider.no-route"}, "", ["first", "second"], "model_unavailable"),
+    ({"type": "provider.auth"}, "", ["first"], "auth_failed"),
+    ({"type": "provider.no-route", "status": 403}, "", ["first"], "auth_failed"),
+    ({"type": "provider.no-route", "status": 429}, "", ["first"], "quota_failed"),
+    ({"type": "provider.no-route"}, "HTTP 401", ["first"], "auth_failed"),
+    ({"type": "provider.error"}, "", ["first"], "driver_failed"),
+    ({"type": "provider.no-route"}, "request timeout", ["first"], "timeout"),
+])
+def test_opencode_fallback_requires_unambiguous_no_route(tmp_path, error, extra, calls, category):
+    import agent_watch_workflow as flow
+
+    out, err = tmp_path / "out", tmp_path / "err"
+    out.write_text(json.dumps({"type": "error", "error": {"message": "Model unavailable: provider/model", **error}}))
+    err.write_text(extra)
+    attempted = []
+
+    def run(model):
+        attempted.append(model)
+        return drivers.DriverResult(False, None, out, err, 1, "opencode_run_failed rc=1")
+
+    _, attempts = flow.run_with_fallback(run, "first", ["second"], watch._classify_prebump_failure)
+    assert attempted == calls
+    assert attempts[0]["failure_class"] == category
 
 
 def test_summary_uses_observed_update_versions_and_labels_weekly_ceiling():
