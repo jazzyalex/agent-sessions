@@ -1,6 +1,23 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Last read %lld min ago · retrying": {
+      "comment": "Antigravity quota cache status, with minutes since the last successful reading.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last read %lld min ago · retrying"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次读取于 %lld 分钟前 · 正在重试"
+          }
+        }
+      }
+    },
     "Update Antigravity CLI to read account quota.": {
       "localizations": {
         "en": {

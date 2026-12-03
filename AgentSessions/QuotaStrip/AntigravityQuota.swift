@@ -138,7 +138,21 @@ struct AntigravityQuotaSnapshot: Equatable, Sendable {
 }
 
 enum AntigravityQuotaError: Error, Sendable {
-    case cliUnavailable, unsupportedCLI, signedOut, accountUnavailable, timedOut, invalidResponse, requestFailed
+    case cliUnavailable, unsupportedCLI, signedOut, accountUnavailable, timedOut, invalidResponse
+    case transientRequestFailed, requestFailed
+
+    var canRetry: Bool {
+        switch self {
+        case .timedOut, .transientRequestFailed, .requestFailed: return true
+        case .cliUnavailable, .unsupportedCLI, .signedOut, .accountUnavailable, .invalidResponse: return false
+        }
+    }
+
+    var allowsCachedQuota: Bool {
+        if case .timedOut = self { return true }
+        if case .transientRequestFailed = self { return true }
+        return false
+    }
 
     var message: LocalizedStringResource {
         switch self {
@@ -148,7 +162,7 @@ enum AntigravityQuotaError: Error, Sendable {
         case .accountUnavailable: "Account quota is unavailable for this Antigravity CLI sign-in method."
         case .timedOut: "Antigravity quota request timed out."
         case .invalidResponse: "Antigravity returned unreadable quota data."
-        case .requestFailed: "Could not refresh Antigravity quota."
+        case .transientRequestFailed, .requestFailed: "Could not refresh Antigravity quota."
         }
     }
 }
@@ -176,14 +190,7 @@ enum AntigravityQuotaProbe {
                 }
                 let result = try run(executable, arguments: ["usage", "--json"], timeout: 15)
                 guard result.exitCode == 0 else {
-                    let errorText = result.diagnosticText.lowercased()
-                    if errorText.contains("api key") || errorText.contains("api-key") || errorText.contains("api_key") {
-                        return .failure(.accountUnavailable)
-                    }
-                    if errorText.contains("sign in") || errorText.contains("/login") || errorText.contains("not authenticated") {
-                        return .failure(.signedOut)
-                    }
-                    return .failure(.requestFailed)
+                    return .failure(classifyFailure(result.diagnosticText))
                 }
 
                 guard let snapshot = try? AntigravityQuotaSnapshot.decode(result.output, observedAt: Date()) else {
@@ -197,6 +204,21 @@ enum AntigravityQuotaProbe {
         } catch {
             return .failure(.requestFailed)
         }
+    }
+
+    static func classifyFailure(_ diagnostic: String) -> AntigravityQuotaError {
+        let text = diagnostic.lowercased()
+        if ["api key", "api-key", "api_key"].contains(where: text.contains) {
+            return .accountUnavailable
+        }
+        if ["sign in", "/login", "not authenticated", "unauthenticated", "unauthorized"].contains(where: text.contains) {
+            return .signedOut
+        }
+        if ["connection reset", "connection refused", "timed out", "deadline exceeded",
+            "service unavailable", "too many requests", "rate limit"].contains(where: text.contains) {
+            return .transientRequestFailed
+        }
+        return .requestFailed
     }
 
     private struct Output {
@@ -256,7 +278,24 @@ final class AntigravityQuotaStore: ObservableObject {
     enum State {
         case loading
         case ready(AntigravityQuotaSnapshot)
+        case retrying(AntigravityQuotaSnapshot, AntigravityQuotaError)
         case unavailable(AntigravityQuotaError)
+
+        func visibleSnapshot(at now: Date) -> AntigravityQuotaSnapshot? {
+            switch self {
+            case .ready(let snapshot), .retrying(let snapshot, _):
+                return now.timeIntervalSince(snapshot.observedAt) < 300 ? snapshot : nil
+            case .loading, .unavailable:
+                return nil
+            }
+        }
+
+        func afterFailure(_ error: AntigravityQuotaError, at now: Date) -> Self {
+            if error.allowsCachedQuota, let snapshot = visibleSnapshot(at: now) {
+                return .retrying(snapshot, error)
+            }
+            return .unavailable(error)
+        }
     }
 
     @Published private(set) var state: State = .loading
@@ -309,18 +348,14 @@ final class AntigravityQuotaStore: ObservableObject {
                 return
             }
 
+            let now = Date()
             switch result {
             case .success(let snapshot):
                 state = .ready(snapshot)
-                nextRefreshAt = Date().addingTimeInterval(120)
+                nextRefreshAt = now.addingTimeInterval(120)
             case .failure(let error):
-                state = .unavailable(error)
-                switch error {
-                case .signedOut, .accountUnavailable, .cliUnavailable, .unsupportedCLI, .invalidResponse:
-                    nextRefreshAt = nil
-                case .timedOut, .requestFailed:
-                    nextRefreshAt = Date().addingTimeInterval(120)
-                }
+                state = state.afterFailure(error, at: now)
+                nextRefreshAt = error.canRetry ? now.addingTimeInterval(120) : nil
             }
         }
     }

@@ -91,6 +91,43 @@ final class QuotaDataPresentationTests: XCTestCase {
         XCTAssertEqual(empty.groups[0].buckets[0].compactPercentLabel(showUsed: false), "0%")
     }
 
+    func testAntigravityRetryKeepsOriginalReadingForAtMostFiveMinutes() throws {
+        let observed = Date(timeIntervalSince1970: 1_796_249_888)
+        let snapshot = try AntigravityQuotaSnapshot.decode(antigravityQuotaPayload(), observedAt: observed)
+        let firstFailure = AntigravityQuotaStore.State.ready(snapshot)
+            .afterFailure(.timedOut, at: observed.addingTimeInterval(120))
+        guard case .retrying(let retained, .timedOut) = firstFailure else {
+            return XCTFail("Timeout should retain a recent reading")
+        }
+        XCTAssertEqual(retained, snapshot)
+
+        let secondFailure = firstFailure.afterFailure(.transientRequestFailed, at: observed.addingTimeInterval(240))
+        XCTAssertEqual(secondFailure.visibleSnapshot(at: observed.addingTimeInterval(299)), snapshot)
+        XCTAssertNil(secondFailure.visibleSnapshot(at: observed.addingTimeInterval(300)))
+        guard case .unavailable(.timedOut) = secondFailure.afterFailure(.timedOut, at: observed.addingTimeInterval(300)) else {
+            return XCTFail("Repeated failures must not extend the original reading's lifetime")
+        }
+    }
+
+    func testAntigravityDropsCachedQuotaWhenTheAccountOrResponseIsUncertain() throws {
+        let observed = Date(timeIntervalSince1970: 1_796_249_888)
+        let snapshot = try AntigravityQuotaSnapshot.decode(antigravityQuotaPayload(), observedAt: observed)
+        let current = AntigravityQuotaStore.State.ready(snapshot)
+        let now = observed.addingTimeInterval(30)
+        for failure in [AntigravityQuotaProbe.classifyFailure("unauthenticated: use /login"),
+                        AntigravityQuotaProbe.classifyFailure("API key mode"),
+                        AntigravityQuotaProbe.classifyFailure("unrecognized failure"),
+                        .cliUnavailable, .unsupportedCLI, .invalidResponse] {
+            let cleared = current.afterFailure(failure, at: now)
+            XCTAssertNil(cleared.visibleSnapshot(at: now))
+            XCTAssertNil(cleared.afterFailure(.timedOut, at: now).visibleSnapshot(at: now))
+        }
+        let newSession = AntigravityQuotaStore.State.loading
+        XCTAssertNil(newSession.afterFailure(.timedOut, at: now).visibleSnapshot(at: now))
+        let temporary = AntigravityQuotaProbe.classifyFailure("connection reset by peer")
+        XCTAssertEqual(current.afterFailure(temporary, at: now).visibleSnapshot(at: now), snapshot)
+    }
+
     func testAntigravityQuotaRejectsDuplicateWindowsInOneGroup() throws {
         let payload = try XCTUnwrap(String(data: antigravityQuotaPayload(), encoding: .utf8))
         let duplicate = payload.replacingOccurrences(of: "\"window\": \"5h\"", with: "\"window\": \"weekly\"")

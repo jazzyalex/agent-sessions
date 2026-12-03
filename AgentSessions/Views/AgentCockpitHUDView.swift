@@ -4549,9 +4549,7 @@ private struct HUDLimitsRowsPanel: View {
     }
 
     private var currentAntigravityGroups: [AntigravityQuotaSnapshot.Group] {
-        guard case .ready(let snapshot) = antigravityQuotaStore.state,
-              clockNow.timeIntervalSince(snapshot.observedAt) <= 300 else { return [] }
-        return snapshot.groups
+        antigravityQuotaStore.state.visibleSnapshot(at: clockNow)?.groups ?? []
     }
 
     @ViewBuilder
@@ -4563,7 +4561,7 @@ private struct HUDLimitsRowsPanel: View {
                 case .loading:
                     HUDLimitsLoadingSpinner()
                     Text("Reading quota…")
-                case .unavailable(let error):
+                case .unavailable(let error), .retrying(_, let error):
                     Text(error.message)
                 case .ready:
                     Text("Antigravity quota is stale. Refresh to see current balances.")
@@ -4583,6 +4581,18 @@ private struct HUDLimitsRowsPanel: View {
             .padding(.horizontal, 14)
             .frame(minHeight: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
         } else {
+            if case .retrying(let snapshot, let error) = antigravityQuotaStore.state {
+                let age = max(0, Int(clockNow.timeIntervalSince(snapshot.observedAt) / 60))
+                Text("Last read \(age) min ago · retrying")
+                    .font(.system(size: QuotaMeterTextMetrics.runwayFontSize(enlarged: quotaMeterEnlarged),
+                                  weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, LayoutTokens.xs)
+                    .help(Text(error.message))
+            }
+
             ForEach(groups) { group in
                 HUDLimitsProviderText(
                     quotas: .antigravity(group),
