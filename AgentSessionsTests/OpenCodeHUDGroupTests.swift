@@ -136,12 +136,12 @@ final class OpenCodeHUDGroupTests: XCTestCase {
 
     // MARK: - Mounted panel
 
-    /// Mounts the real panel and returns its fitted height. Usage tracking is
-    /// forced off for Codex and Claude, so the only content is the OpenCode group
-    /// or the panel's 30 pt empty row.
+    /// Mounts the real panel and returns its fitted height with quota providers
+    /// disabled, leaving the OpenCode group or the panel's 30 pt empty row.
     private func panelHeight(rows: [HUDRow], detectionEnabled: Bool = true, openCodeEnabled: Bool) -> CGFloat {
         let defaults = UserDefaults.standard
-        let keys = [PreferencesKey.codexUsageEnabled, PreferencesKey.claudeUsageEnabled, PreferencesKey.Agents.openCodeEnabled]
+        let keys = [PreferencesKey.codexUsageEnabled, PreferencesKey.claudeUsageEnabled,
+                    PreferencesKey.antigravityUsageEnabled, PreferencesKey.Agents.openCodeEnabled]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer {
             for (key, value) in zip(keys, saved) {
@@ -150,6 +150,7 @@ final class OpenCodeHUDGroupTests: XCTestCase {
         }
         defaults.set(false, forKey: PreferencesKey.codexUsageEnabled)
         defaults.set(false, forKey: PreferencesKey.claudeUsageEnabled)
+        defaults.set(false, forKey: PreferencesKey.antigravityUsageEnabled)
         defaults.set(openCodeEnabled, forKey: PreferencesKey.Agents.openCodeEnabled)
         let host = NSHostingView(rootView: HUDLimitsRowsPanelTestHost.view(activeRows: rows, detectionEnabled: detectionEnabled)
             .frame(width: 380))

@@ -51,16 +51,24 @@ final class QuotaDataPresentationTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_796_249_888)
         let snapshot = try AntigravityQuotaSnapshot.decode(antigravityQuotaPayload(), observedAt: now)
         XCTAssertEqual(snapshot.groups.map(\.name), ["Gemini Models", "Claude and GPT models"])
+        XCTAssertEqual(snapshot.groups.map(\.compactLabel), ["Gemini", "Claude/GPT"])
+        XCTAssertEqual(snapshot.groups[0].bucket(for: .fiveHour)?.id, "gemini-5h")
+        XCTAssertEqual(snapshot.groups[0].bucket(for: .weekly)?.id, "gemini-weekly")
+        XCTAssertNil(snapshot.groups[1].bucket(for: .fiveHour))
 
         let weekly = try XCTUnwrap(snapshot.groups[0].buckets.first)
         XCTAssertEqual(weekly.remainingFraction, 0.999305009841919)
         XCTAssertEqual(weekly.displayedFraction(showUsed: false), weekly.remainingFraction)
         XCTAssertEqual(weekly.displayedFraction(showUsed: true), 0.000694990158081, accuracy: 0.000000000000001)
+        XCTAssertEqual(weekly.compactPercentLabel(showUsed: false), ">99%")
+        XCTAssertEqual(weekly.compactPercentLabel(showUsed: true), "<1%")
         XCTAssertFalse(weekly.isFull)
         XCTAssertFalse(weekly.isExhausted)
         XCTAssertEqual(weekly.futureReset(at: now), ISO8601DateFormatter().date(from: "2026-12-09T00:23:47Z"))
 
         let rolling = snapshot.groups[0].buckets[1]
+        XCTAssertEqual(rolling.compactPercentLabel(showUsed: false), "100%")
+        XCTAssertEqual(rolling.compactPercentLabel(showUsed: true), "0%")
         XCTAssertTrue(rolling.isFull)
         XCTAssertNotNil(rolling.resetAt)
         XCTAssertFalse(rolling.showsReset)
@@ -79,6 +87,15 @@ final class QuotaDataPresentationTests: XCTestCase {
         XCTAssertEqual(tiny.groups[0].buckets[0].displayedFraction(showUsed: false), 0.00001)
         XCTAssertFalse(tiny.groups[0].buckets[0].isExhausted)
         XCTAssertTrue(empty.groups[0].buckets[0].isExhausted)
+        XCTAssertEqual(tiny.groups[0].buckets[0].compactPercentLabel(showUsed: false), "<1%")
+        XCTAssertEqual(empty.groups[0].buckets[0].compactPercentLabel(showUsed: false), "0%")
+    }
+
+    func testAntigravityQuotaRejectsDuplicateWindowsInOneGroup() throws {
+        let payload = try XCTUnwrap(String(data: antigravityQuotaPayload(), encoding: .utf8))
+        let duplicate = payload.replacingOccurrences(of: "\"window\": \"5h\"", with: "\"window\": \"weekly\"")
+        XCTAssertNotEqual(payload, duplicate)
+        XCTAssertThrowsError(try AntigravityQuotaSnapshot.decode(Data(duplicate.utf8), observedAt: Date()))
     }
 
     func testAntigravityQuotaRequiresDedicatedUsageCommand() {

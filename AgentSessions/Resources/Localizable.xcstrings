@@ -196,40 +196,6 @@
         }
       }
     },
-    "Weekly": {
-      "comment": "Weekly quota window.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Weekly"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "每周"
-          }
-        }
-      }
-    },
-    "5-hour": {
-      "comment": "Five-hour quota window.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "5-hour"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "5 小时"
-          }
-        }
-      }
-    },
     "Antigravity CLI unavailable. Check its path in Settings.": {
       "localizations": {
         "en": {
@@ -387,40 +353,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Antigravity 配额数据已过期。请刷新以查看当前余额。"
-          }
-        }
-      }
-    },
-    "Reset unavailable": {
-      "comment": "The quota provider has no usable reset timestamp.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Reset unavailable"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法获取重置时间"
-          }
-        }
-      }
-    },
-    "Full": {
-      "comment": "The entire quota window is available.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Full"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "配额充足"
           }
         }
       }

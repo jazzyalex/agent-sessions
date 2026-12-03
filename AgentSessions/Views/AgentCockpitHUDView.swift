@@ -4302,9 +4302,9 @@ private struct HUDLimitsRowsPanel: View {
         let reserveProjectionSlot: Bool
     }
 
-    private func rowLayout(for rows: [HUDLimitsProviderEntry]) -> RowLayout {
+    private func rowLayout(for rows: [HUDLimitsProviderEntry], additionalRows: Int) -> RowLayout {
         RowLayout(
-            alignColumns: rows.count > 1,
+            alignColumns: rows.count + additionalRows > 1,
             weeklyGrid: rows.contains { $0.weeklyHeader != nil },
             reserveProjectionSlot: projectedRunoutEnabled && rows.contains { entry in
                 formatUsageProjectionLabel(
@@ -4373,7 +4373,9 @@ private struct HUDLimitsRowsPanel: View {
 
     var body: some View {
         let rows = entries
-        let layout = rowLayout(for: rows)
+        let showsAntigravity = providerShown(.antigravity)
+        let antigravityGroups = showsAntigravity ? currentAntigravityGroups : []
+        let layout = rowLayout(for: rows, additionalRows: antigravityGroups.count)
         let presentation = RunwayPresentation.current(raw: runwayPresentationRaw)
         let openCodeGroup = OpenCodeHUDGroup.make(
             rows: activeRows,
@@ -4389,7 +4391,7 @@ private struct HUDLimitsRowsPanel: View {
         Group {
             // OpenCode-only: the group renders alone. "Usage tracking is off" is about
             // quota sections, which the OpenCode group does not need.
-            if rows.isEmpty && openCodeGroup == nil && !providerShown(.antigravity) {
+            if rows.isEmpty && openCodeGroup == nil && !showsAntigravity {
                 emptyRow
             } else {
                 VStack(spacing: 0) {
@@ -4443,20 +4445,18 @@ private struct HUDLimitsRowsPanel: View {
                         }
                         runwayBlock(for: entry.source)
                     }
-                    if providerShown(.antigravity) {
+                    if showsAntigravity {
                         if !rows.isEmpty {
-                            Divider().padding(.top, 7)
+                            Color.clear.frame(height: 7)
+                            Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 1)
                         }
-                        AntigravityQuotaSection(store: antigravityQuotaStore,
-                                                showUsed: mode == .used,
-                                                enlarged: quotaMeterEnlarged,
-                                                now: clockNow)
+                        antigravityRows(antigravityGroups, layout: layout)
                     }
                     // Last, and inside the measured region, so its height reaches
                     // `limitsWindowHeight`.
                     if let openCodeGroup {
                         HUDOpenCodeSessionsGroup(model: openCodeGroup,
-                                                showsGroupSeparator: !rows.isEmpty || providerShown(.antigravity))
+                                                showsGroupSeparator: !rows.isEmpty || showsAntigravity)
                     }
                 }
             }
@@ -4524,7 +4524,7 @@ private struct HUDLimitsRowsPanel: View {
                 }
             case .live:
                 HUDLimitsProviderText(
-                    entry: entry,
+                    quotas: .tracked(entry),
                     mode: mode,
                     showResets: true,
                     onlyBottleneck: false,
@@ -4546,6 +4546,69 @@ private struct HUDLimitsRowsPanel: View {
         }
         .padding(.horizontal, 14)
         .frame(height: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
+    }
+
+    private var currentAntigravityGroups: [AntigravityQuotaSnapshot.Group] {
+        guard case .ready(let snapshot) = antigravityQuotaStore.state,
+              clockNow.timeIntervalSince(snapshot.observedAt) <= 300 else { return [] }
+        return snapshot.groups
+    }
+
+    @ViewBuilder
+    private func antigravityRows(_ groups: [AntigravityQuotaSnapshot.Group], layout: RowLayout) -> some View {
+        if groups.isEmpty {
+            HStack(spacing: 8) {
+                HUDLimitsProviderIcon(provider: .antigravity)
+                switch antigravityQuotaStore.state {
+                case .loading:
+                    HUDLimitsLoadingSpinner()
+                    Text("Reading quota…")
+                case .unavailable(let error):
+                    Text(error.message)
+                case .ready:
+                    Text("Antigravity quota is stale. Refresh to see current balances.")
+                }
+                Spacer(minLength: 0)
+                Button { antigravityQuotaStore.refresh() } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                .help("Refresh Antigravity quota")
+                .accessibilityLabel("Refresh Antigravity quota")
+                .disabled(antigravityQuotaStore.refreshing)
+            }
+            .font(.system(size: QuotaMeterTextMetrics.providerFontSize(enlarged: quotaMeterEnlarged),
+                          weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 14)
+            .frame(minHeight: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
+        } else {
+            ForEach(groups) { group in
+                HUDLimitsProviderText(
+                    quotas: .antigravity(group),
+                    mode: mode,
+                    showProjection: false,
+                    alignColumns: layout.alignColumns,
+                    weeklyGrid: layout.weeklyGrid,
+                    reserveProjectionSlot: layout.reserveProjectionSlot,
+                    enlarged: quotaMeterEnlarged,
+                    now: clockNow
+                )
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .allowsTightening(true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .frame(height: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(Text(verbatim: "Antigravity \(group.name)"))
+                .help(Text(verbatim: "Antigravity · \(group.name)"))
+                .contextMenu {
+                    Button("Refresh Antigravity quota") { antigravityQuotaStore.refresh() }
+                        .disabled(antigravityQuotaStore.refreshing)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -5527,7 +5590,7 @@ enum RunwayRateTextTestHook {
 
 
 /// Shared percent color used by HUDLimitsDetailPanel and HUDLimitsProviderText.
-private func hudPctColor(_ left: Int) -> Color {
+private func hudPctColor(_ left: Double) -> Color {
     if left <= 10 { return .red }
     if left < 30 { return .orange }
     return .primary
@@ -5894,20 +5957,30 @@ private struct HUDLimitsRateLimitedCell: View {
     }
 }
 
-/// Provider icon shared by the HUD limits cells — matches HUDLimitsProviderText's
-/// icon chrome exactly (14pt, Claude full-color / Codex template).
+/// Provider icon shared by the Quota Meter rows and their status cells.
 private struct HUDLimitsProviderIcon: View {
-    let source: UsageTrackingSource
+    let provider: QuotaMeterProvider
+
+    init(provider: QuotaMeterProvider) {
+        self.provider = provider
+    }
+
+    init(source: UsageTrackingSource) {
+        self.init(provider: source == .claude ? .claude : .codex)
+    }
 
     var body: some View {
-        if source == .claude {
-            Image("FooterIconClaude")
+        switch provider {
+        case .codex:
+            HUDMonochromeAgentIcon(assetName: "FooterIconCodex")
+        case .claude, .antigravity:
+            Image(provider == .claude ? .footerIconClaude : .footerIconAntigravity)
                 .renderingMode(.original)
                 .resizable()
                 .scaledToFit()
                 .frame(width: 14, height: 14)
-        } else {
-            HUDMonochromeAgentIcon(assetName: "FooterIconCodex")
+                // Google's mark fills 404 of its 540 transparent pixels.
+                .scaleEffect(provider == .antigravity ? 1.33 : 1)
         }
     }
 }
@@ -5969,8 +6042,79 @@ private func runwayLensLabel(_ text: String, active: Bool) -> some View {
     }
 }
 
+private enum HUDLimitsQuotaRow {
+    enum Window {
+        case tracked(left: Int, reset: String, source: UsageTrackingSource)
+        case antigravity(AntigravityQuotaSnapshot.Bucket)
+
+        var remainingPercent: Double {
+            switch self {
+            case .tracked(let left, _, _): return Double(left)
+            case .antigravity(let bucket): return bucket.remainingFraction * 100
+            }
+        }
+
+        var isStale: Bool {
+            if case .tracked(_, let reset, _) = self { return isResetInfoUnavailable(raw: reset) }
+            return false
+        }
+
+        func resetLabel(kind: String, now: Date) -> String? {
+            switch self {
+            case .tracked(_, let reset, let source):
+                if isStale { return "↻ \(UsageStaleThresholds.localizedUnavailableCopy)" }
+                guard !reset.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "↻ —" }
+                let date = UsageResetText.resetDate(kind: kind, source: source, raw: reset, now: now)
+                if let formatted = formatReset(date, kind: kind, now: now) { return "↻ \(formatted)" }
+                let fallback = UsageResetText.displayText(kind: kind, source: source, raw: reset, now: now)
+                return "↻ \(fallback.isEmpty ? "—" : fallback)"
+            case .antigravity(let bucket):
+                guard bucket.showsReset else { return nil }
+                let formatted = formatReset(bucket.futureReset(at: now), kind: kind, now: now)
+                return "↻ \(formatted ?? "—")"
+            }
+        }
+
+        private func formatReset(_ date: Date?, kind: String, now: Date) -> String? {
+            kind == "5h" ? formatUsageRelativeTimeLabel(date, now: now) : formatUsageWeeklyResetLabel(date, now: now)
+        }
+    }
+
+    case tracked(HUDLimitsProviderEntry)
+    case antigravity(AntigravityQuotaSnapshot.Group)
+
+    var tracked: HUDLimitsProviderEntry? {
+        if case .tracked(let entry) = self { return entry }
+        return nil
+    }
+
+    var provider: QuotaMeterProvider { tracked?.provider ?? .antigravity }
+
+    var groupLabel: String? {
+        if case .antigravity(let group) = self { return group.compactLabel }
+        return nil
+    }
+
+    func window(_ window: AntigravityQuotaSnapshot.Bucket.Window) -> Window? {
+        switch self {
+        case .tracked(let entry):
+            switch window {
+            case .fiveHour:
+                guard entry.hasFiveHourRateLimit else { return nil }
+                return .tracked(left: entry.fiveHourLeft, reset: entry.fiveHourResetText, source: entry.source)
+            case .weekly:
+                guard entry.hasWeekRateLimit else { return nil }
+                return .tracked(left: entry.weekLeft, reset: entry.weekResetText, source: entry.source)
+            }
+        case .antigravity(let group):
+            return group.bucket(for: window).map(Window.antigravity)
+        }
+    }
+}
+
 private struct HUDLimitsProviderText: View {
-    let entry: HUDLimitsProviderEntry
+    let quotas: HUDLimitsQuotaRow
+    private var entry: HUDLimitsProviderEntry? { quotas.tracked }
     /// Inside the menu bar strip: healthy percents use the wings' green, so the number you
     /// hovered keeps its colour when the panel opens. nil (floating window) changes nothing.
     @Environment(\.quotaStripExpanded) private var stripExpanded
@@ -5990,29 +6134,24 @@ private struct HUDLimitsProviderText: View {
     @AppStorage(PreferencesKey.usageLimitCockpitProjectionEnabled) private var projectedRunoutEnabled = true
     @AppStorage(PreferencesKey.quotaMeterRunwayPresentation) private var runwayPresentationRaw = RunwayPresentation.fiveHour.rawValue
 
-    // 5h wins ties (<=): it's the shorter window, so equally constrained favours showing the tighter limit.
-    private var bottleneckIs5h: Bool {
-        // A dropped window is never the bottleneck: if the 5h window is gone the
-        // weekly window is; if the weekly window is gone the 5h window is.
-        guard entry.hasFiveHourRateLimit else { return false }
-        guard entry.hasWeekRateLimit else { return true }
-        return entry.fiveHourLeft <= entry.weekLeft
-    }
-    // Three distinct states per window: present, a dropped window → calm "∞"
-    // ("can't verify" when suspect), and a present-but-stale reset → "--"/unavailable.
-    // A dropped window is excluded from the bottleneck (see `bottleneckIs5h`).
-    private var suspect: Bool { entry.usageFormatSuspect }
-    private var fiveAbsent: Bool { !entry.hasFiveHourRateLimit }
-    private var weekAbsent: Bool { !entry.hasWeekRateLimit }
-    private var fiveStale: Bool { !fiveAbsent && isResetInfoUnavailable(raw: entry.fiveHourResetText) }
-    private var weekStale: Bool { !weekAbsent && isResetInfoUnavailable(raw: entry.weekResetText) }
+    private var fiveHour: HUDLimitsQuotaRow.Window? { quotas.window(.fiveHour) }
+    private var week: HUDLimitsQuotaRow.Window? { quotas.window(.weekly) }
+    private var fiveAbsent: Bool { fiveHour == nil }
+    private var weekAbsent: Bool { week == nil }
+    private var suspect: Bool { entry?.usageFormatSuspect == true }
 
-    /// A verified missing 5h window always uses the same compact infinity mark,
-    /// regardless of which runway lens is selected. Suspect format data remains
-    /// explicit rather than being promoted to a confident infinity state.
+    // Ties favor the shorter window. An absent window is excluded.
+    private var bottleneckIs5h: Bool {
+        guard let fiveHour else { return false }
+        guard let week else { return true }
+        return fiveHour.remainingPercent <= week.remainingPercent
+    }
+
     @ViewBuilder
     private var fiveHourAbsentLabel: some View {
-        if suspect {
+        if quotas.provider == .antigravity {
+            Text(verbatim: "5h: —")
+        } else if suspect {
             Text("5h: \(UsageLimitAbsenceCopy.localizedLabel(suspect: true))")
         } else {
             Text(verbatim: "5h:∞")
@@ -6020,23 +6159,30 @@ private struct HUDLimitsProviderText: View {
         }
     }
 
-    private func pct(_ left: Int) -> Int { mode.numericPercent(fromLeft: left) }
-    private func percentText(left: Int, absent: Bool, stale: Bool) -> String {
-        if absent { return "—" }
-        return stale ? "--" : "\(pct(left))%"
+    private func percentText(_ window: HUDLimitsQuotaRow.Window?) -> String {
+        guard let window else { return "—" }
+        guard !window.isStale else { return "--" }
+        if case .antigravity(let bucket) = window {
+            return bucket.compactPercentLabel(showUsed: mode == .used)
+        }
+        let left = Int(min(100, max(0, window.remainingPercent)).rounded())
+        return "\(mode.numericPercent(fromLeft: left))%"
     }
-    private func percentColor(left: Int, absent: Bool, stale: Bool) -> Color {
-        if absent || stale { return .secondary }
+
+    private func percentColor(_ window: HUDLimitsQuotaRow.Window?) -> Color {
+        guard let window, !window.isStale else { return .secondary }
+        let left = window.remainingPercent
         if stripExpanded != nil, left >= 30 { return QuotaStripPalette.healthy }
         return hudPctColor(left)
     }
 
     private var activeLensWindow: RunwayLensWindow? {
-        activeRunwayLensWindow(rawPresentation: runwayPresentationRaw, fiveAbsent: fiveAbsent, weekAbsent: weekAbsent)
+        guard entry != nil else { return nil }
+        return activeRunwayLensWindow(rawPresentation: runwayPresentationRaw, fiveAbsent: fiveAbsent, weekAbsent: weekAbsent)
     }
 
     private var fiveHourProjectionLabel: String? {
-        guard showProjection else { return nil }
+        guard showProjection, let entry else { return nil }
         guard projectedRunoutEnabled else { return nil }
         // No 5h limit → no run-out to project (a "▶Xh" here is a lie); the burn chip
         // takes its place instead.
@@ -6051,7 +6197,7 @@ private struct HUDLimitsProviderText: View {
     /// The selected unit's current burn, with no invented run-out time.
     private var fiveHourBurnChip: String? {
         guard fiveAbsent else { return nil }
-        return entry.fiveHourBurnChip
+        return entry?.fiveHourBurnChip
     }
 
     // A fresh measured burn that projects run-out at/after reset: working, but
@@ -6059,41 +6205,16 @@ private struct HUDLimitsProviderText: View {
     // so no early-runout check is needed here.
     private var fiveHourOnTrack: Bool {
         guard projectedRunoutEnabled else { return false }
-        return usageOnTrackIsFresh(observedAt: entry.fiveHourOnTrackObservedAt, now: now)
+        return usageOnTrackIsFresh(observedAt: entry?.fiveHourOnTrackObservedAt, now: now)
     }
 
-    // Reset labels carry their own "↻ " prefix so the calm absent states can
-    // drop it ("∞" / "can't verify" read wrong with a reset glyph).
     private func fiveHourResetLabel() -> String? {
-        if fiveAbsent { return UsageLimitAbsenceCopy.localizedLabel(suspect: suspect) }
-        if isResetInfoUnavailable(raw: entry.fiveHourResetText) { return "↻ \(UsageStaleThresholds.localizedUnavailableCopy)" }
-        let raw = entry.fiveHourResetText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return "↻ —" }
-        let date = UsageResetText.resetDate(kind: "5h", source: entry.source, raw: entry.fiveHourResetText, now: now)
-        if let relative = formatRelativeTimeUntil(date, now: now) { return "↻ \(relative)" }
-        let fallback = UsageResetText.displayText(kind: "5h", source: entry.source, raw: entry.fiveHourResetText, now: now)
-        return "↻ \(fallback.isEmpty ? "—" : fallback)"
+        fiveHour?.resetLabel(kind: "5h", now: now)
     }
 
     private func weekResetLabel() -> String? {
-        if weekAbsent { return UsageLimitAbsenceCopy.localizedLabel(suspect: suspect) }
-        if isResetInfoUnavailable(raw: entry.weekResetText) { return "↻ \(UsageStaleThresholds.localizedUnavailableCopy)" }
-        let raw = entry.weekResetText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return "↻ —" }
-        let date = UsageResetText.resetDate(kind: "Wk", source: entry.source, raw: entry.weekResetText, now: now)
-        if let weekly = formatWeeklyReset(date, now: now) { return "↻ \(weekly)" }
-        let fallback = UsageResetText.displayText(kind: "Wk", source: entry.source, raw: entry.weekResetText, now: now)
-        return "↻ \(fallback.isEmpty ? "—" : fallback)"
-    }
-
-    // Matches CockpitFooterView.QuotaWidget.formatRelativeTimeUntil exactly
-    private func formatRelativeTimeUntil(_ date: Date?, now: Date = Date()) -> String? {
-        formatUsageRelativeTimeLabel(date, now: now)
-    }
-
-    // Matches CockpitFooterView.QuotaWidget.formatWeeklyReset exactly
-    private func formatWeeklyReset(_ date: Date?, now: Date = Date()) -> String? {
-        formatUsageWeeklyResetLabel(date, now: now)
+        if weekAbsent, entry != nil { return UsageLimitAbsenceCopy.localizedLabel(suspect: suspect) }
+        return week?.resetLabel(kind: "Wk", now: now)
     }
 
     @ViewBuilder
@@ -6120,24 +6241,37 @@ private struct HUDLimitsProviderText: View {
                 // Dropped 5h window: one spanning unit "5h:∞  30K tk/h"
                 // (state first), sized to the combined 5h region so the variable-
                 // width burn chip has room instead of colliding with "∞".
-                HStack(spacing: 6 * scale) {
-                    fiveHourAbsentLabel
-                        .foregroundStyle(.secondary)
-                    if let chip = fiveHourBurnChip {
-                        Text(chip).foregroundStyle(hudProjectionColor(colorScheme))
+                HStack(spacing: HUDLimitsColumnLayout.compactSpacing * scale) {
+                    if let group = quotas.groupLabel {
+                        fiveHourAbsentLabel
+                            .foregroundStyle(.secondary)
+                            .frame(width: HUDLimitsColumnLayout.compactFiveHourPercentWidth * scale, alignment: .leading)
+                        groupCaption(group)
+                            .frame(width: HUDLimitsColumnLayout.compactFiveHourProjectionWidth * scale, alignment: .leading)
+                    } else {
+                        fiveHourAbsentLabel.foregroundStyle(.secondary)
+                        if let chip = fiveHourBurnChip {
+                            Text(chip).foregroundStyle(hudProjectionColor(colorScheme))
+                        }
                     }
                 }
                 .frame(width: fiveHourRegionWidth * scale, alignment: .leading)
             } else {
                 HStack(spacing: 0) {
                     runwayLensLabel("5h: ", active: activeLensWindow == .fiveHour)
-                    Text(percentText(left: entry.fiveHourLeft, absent: fiveAbsent, stale: fiveStale))
-                        .foregroundStyle(percentColor(left: entry.fiveHourLeft, absent: fiveAbsent, stale: fiveStale))
+                    Text(percentText(fiveHour))
+                        .foregroundStyle(percentColor(fiveHour))
                 }
                 .frame(width: HUDLimitsColumnLayout.compactFiveHourPercentWidth * scale, alignment: .leading)
 
-                HUDLimitsProjectionToken(projection: fiveHourProjectionLabel, idleMarker: true, onTrack: fiveHourOnTrack)
-                    .frame(width: HUDLimitsColumnLayout.compactFiveHourProjectionWidth * scale, alignment: .leading)
+                Group {
+                    if let group = quotas.groupLabel {
+                        groupCaption(group)
+                    } else {
+                        HUDLimitsProjectionToken(projection: fiveHourProjectionLabel, idleMarker: true, onTrack: fiveHourOnTrack)
+                    }
+                }
+                .frame(width: HUDLimitsColumnLayout.compactFiveHourProjectionWidth * scale, alignment: .leading)
 
                 if showResets {
                     // Kept even without a label, so "|" and "Wk" never shift left.
@@ -6152,13 +6286,13 @@ private struct HUDLimitsProviderText: View {
 
             HStack(spacing: 0) {
                 runwayLensLabel("Wk: ", active: activeLensWindow == .week)
-                Text(percentText(left: entry.weekLeft, absent: weekAbsent, stale: weekStale))
-                    .foregroundStyle(percentColor(left: entry.weekLeft, absent: weekAbsent, stale: weekStale))
+                Text(percentText(week))
+                    .foregroundStyle(percentColor(week))
             }
             .frame(width: HUDLimitsColumnLayout.compactWeekPercentWidth * scale, alignment: .leading)
 
-            if showResets, let r = weekResetLabel() {
-                weekResetColumn(r, width: HUDLimitsColumnLayout.compactWeekResetWidth * scale)
+            if showResets, let reset = weekResetLabel() {
+                weekResetColumn(reset, width: HUDLimitsColumnLayout.compactWeekResetWidth * scale)
             }
         }
     }
@@ -6169,6 +6303,13 @@ private struct HUDLimitsProviderText: View {
     private func weekResetColumn(_ text: String, width: CGFloat) -> some View {
         Text(text)
             .frame(minWidth: width, maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func groupCaption(_ name: String) -> some View {
+        Text(verbatim: name)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
     }
 
     /// The adaptive weekly header: `5h:89%` — or `5h:∞` when the provider dropped
@@ -6185,7 +6326,7 @@ private struct HUDLimitsProviderText: View {
     private func weeklyStatusHelp(_ status: QuotaMeterWeeklyHeaderStatus) -> String {
         switch status {
         case .estimate:
-            if entry.weeklyCalibrationState == .localEstimate {
+            if entry?.weeklyCalibrationState == .localEstimate {
                 return QuotaMeterWeeklyHeaderResolver.localEstimateHelp
             }
             return "Combined weekly burn across every measurable active session, with time left at that pace."
@@ -6193,7 +6334,7 @@ private struct HUDLimitsProviderText: View {
             return "Measuring an active session before the combined weekly burn and ETA can be calculated."
         case .unavailable:
             return QuotaMeterWeeklyHeaderResolver.unavailableHelp(
-                calibrationState: entry.weeklyCalibrationState)
+                calibrationState: entry?.weeklyCalibrationState)
                 ?? "Combined weekly burn is unavailable while an active session has no measurable local rate."
         case .quiet:
             return "No measurable weekly burn is active right now."
@@ -6223,8 +6364,8 @@ private struct HUDLimitsProviderText: View {
             } else {
                 HStack(spacing: 0) {
                     runwayLensLabel("5h: ", active: false)
-                    Text(percentText(left: entry.fiveHourLeft, absent: fiveAbsent, stale: fiveStale))
-                        .foregroundStyle(percentColor(left: entry.fiveHourLeft, absent: fiveAbsent, stale: fiveStale))
+                    Text(percentText(fiveHour))
+                        .foregroundStyle(percentColor(fiveHour))
                 }
                 .frame(width: HUDLimitsColumnLayout.WeeklyLens.fiveHourWidth * scale, alignment: .leading)
             }
@@ -6234,16 +6375,24 @@ private struct HUDLimitsProviderText: View {
                 .frame(width: HUDLimitsColumnLayout.WeeklyLens.separatorWidth * scale, alignment: .center)
 
             HStack(spacing: 0) {
-                runwayLensLabel("Wk: ", active: true)
-                Text(percentText(left: entry.weekLeft, absent: weekAbsent, stale: weekStale))
-                    .foregroundStyle(percentColor(left: entry.weekLeft, absent: weekAbsent, stale: weekStale))
+                runwayLensLabel("Wk: ", active: entry != nil)
+                Text(percentText(week))
+                    .foregroundStyle(percentColor(week))
             }
             .frame(width: HUDLimitsColumnLayout.WeeklyLens.weekPercentWidth * scale, alignment: .leading)
 
             switch status {
             case nil:
                 Group {
-                    if fiveAbsent, let chip = fiveHourBurnChip {
+                    if let group = quotas.groupLabel {
+                        HStack(spacing: HUDLimitsColumnLayout.compactSpacing * scale) {
+                            groupCaption(group)
+                            if let reset = fiveHourResetLabel() {
+                                Text(reset)
+                                    .accessibilityLabel(Text(verbatim: "5h \(reset)"))
+                            }
+                        }
+                    } else if fiveAbsent, let chip = fiveHourBurnChip {
                         Text(chip).foregroundStyle(hudProjectionColor(colorScheme))
                     } else {
                         Color.clear.frame(height: 1)
@@ -6257,14 +6406,14 @@ private struct HUDLimitsProviderText: View {
                 // The drawer's own total, in the same unit, so the header answers
                 // "how fast is the week going" with one number instead of four rows.
                 Text(header.aggregateText)
-                    .foregroundStyle(entry.weeklyCalibrationState == .localEstimate
+                    .foregroundStyle(entry?.weeklyCalibrationState == .localEstimate
                                      ? Color.secondary : hudProjectionColor(colorScheme))
                     .frame(width: HUDLimitsColumnLayout.WeeklyLens.aggregateWidth * scale, alignment: .leading)
 
                 // Nil when the aggregate outlasts the reset; the token then draws
                 // the existing on-track signal in this same slot.
                 if !QuotaMeterWeeklyHeaderResolver.canProjectETA(
-                    calibrationState: entry.weeklyCalibrationState) {
+                    calibrationState: entry?.weeklyCalibrationState) {
                     Text(verbatim: "ETA n/a")
                         .foregroundStyle(.secondary)
                         .frame(width: HUDLimitsColumnLayout.WeeklyLens.runoutWidth * scale, alignment: .leading)
@@ -6300,8 +6449,8 @@ private struct HUDLimitsProviderText: View {
                     .frame(width: HUDLimitsColumnLayout.WeeklyLens.runoutWidth * scale, alignment: .leading)
             }
 
-            if showResets, let r = weekResetLabel() {
-                weekResetColumn(r, width: HUDLimitsColumnLayout.WeeklyLens.weekResetWidth * scale)
+            if showResets, let reset = weekResetLabel() {
+                weekResetColumn(reset, width: HUDLimitsColumnLayout.WeeklyLens.weekResetWidth * scale)
             }
         }
         .help(status.map(weeklyStatusHelp) ?? "")
@@ -6309,29 +6458,15 @@ private struct HUDLimitsProviderText: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            // Provider icon — matches CockpitFooterView ProviderIcon exactly
-            if entry.source == .claude {
-                Image("FooterIconClaude")
-                    .renderingMode(.original)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 14, height: 14)
-            } else {
-                Image("FooterIconCodex")
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 14, height: 14)
-                    .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
-            }
+            HUDLimitsProviderIcon(provider: quotas.provider)
 
-            if entry.isInitialLoading {
+            if entry?.isInitialLoading == true {
                 HUDLimitsLoadingSpinner()
                     .transition(.opacity)
             } else {
-                if entry.weeklyHeader != nil
+                if entry?.weeklyHeader != nil
                     || (weeklyGrid && alignColumns && !onlyBottleneck) {
-                    weeklyLensContent(entry.weeklyHeader)
+                    weeklyLensContent(entry?.weeklyHeader)
                         .font(.system(size: QuotaMeterTextMetrics.providerFontSize(enlarged: enlarged), weight: .medium, design: .monospaced))
                         .foregroundStyle(Color.primary)
                         .transition(.opacity)
@@ -6357,8 +6492,8 @@ private struct HUDLimitsProviderText: View {
                                 } else {
                                     HStack(spacing: 0) {
                                         runwayLensLabel("5h: ", active: activeLensWindow == .fiveHour)
-                                        Text(percentText(left: entry.fiveHourLeft, absent: fiveAbsent, stale: fiveStale))
-                                            .foregroundStyle(percentColor(left: entry.fiveHourLeft, absent: fiveAbsent, stale: fiveStale))
+                                        Text(percentText(fiveHour))
+                                            .foregroundStyle(percentColor(fiveHour))
                                         if let projection = fiveHourProjectionLabel {
                                             Text(" \(projection)")
                                                 .fontWeight(.bold)
@@ -6378,11 +6513,14 @@ private struct HUDLimitsProviderText: View {
                             HStack(spacing: 4) {
                                 HStack(spacing: 0) {
                                     runwayLensLabel("Wk: ", active: activeLensWindow == .week)
-                                    Text(percentText(left: entry.weekLeft, absent: weekAbsent, stale: weekStale))
-                                        .foregroundStyle(percentColor(left: entry.weekLeft, absent: weekAbsent, stale: weekStale))
+                                    Text(percentText(week))
+                                        .foregroundStyle(percentColor(week))
                                 }
-                                if showResets, let r = weekResetLabel() {
-                                    Text(r)
+                                if let group = quotas.groupLabel {
+                                    groupCaption(group)
+                                }
+                                if showResets, let reset = weekResetLabel() {
+                                    Text(reset)
                                 }
                             }
                         }
@@ -6393,7 +6531,7 @@ private struct HUDLimitsProviderText: View {
                 }
             }
         }
-        .animation(.easeIn(duration: 0.2), value: entry.isInitialLoading)
+        .animation(.easeIn(duration: 0.2), value: entry?.isInitialLoading == true)
     }
 }
 

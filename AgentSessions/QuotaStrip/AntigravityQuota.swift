@@ -1,23 +1,27 @@
-import SwiftUI
+import Combine
+import Foundation
 
 struct AntigravityQuotaSnapshot: Equatable, Sendable {
     struct Group: Identifiable, Equatable, Sendable {
         var id: String { name }
         let name: String
         let buckets: [Bucket]
+
+        var compactLabel: String {
+            if buckets.allSatisfy({ $0.id.hasPrefix("gemini-") }) { return "Gemini" }
+            if buckets.allSatisfy({ $0.id.hasPrefix("3p-") }) { return "Claude/GPT" }
+            return name
+        }
+
+        func bucket(for window: Bucket.Window) -> Bucket? {
+            buckets.first { $0.window == window }
+        }
     }
 
     struct Bucket: Identifiable, Equatable, Sendable {
         enum Window: String, Sendable {
             case weekly
             case fiveHour = "5h"
-
-            var label: LocalizedStringResource {
-                switch self {
-                case .weekly: "Weekly"
-                case .fiveHour: "5-hour"
-                }
-            }
         }
 
         let id: String
@@ -30,6 +34,13 @@ struct AntigravityQuotaSnapshot: Equatable, Sendable {
 
         func displayedFraction(showUsed: Bool) -> Double {
             showUsed ? 1 - remainingFraction : remainingFraction
+        }
+
+        func compactPercentLabel(showUsed: Bool) -> String {
+            let fraction = displayedFraction(showUsed: showUsed)
+            if fraction > 0, fraction < 0.01 { return "<1%" }
+            if fraction > 0.99, fraction < 1 { return ">99%" }
+            return "\(Int((fraction * 100).rounded()))%"
         }
 
         /// A full five-hour bucket reports a rolling timestamp until usage starts.
@@ -62,9 +73,10 @@ struct AntigravityQuotaSnapshot: Equatable, Sendable {
             guard !name.isEmpty, groupNames.insert(name).inserted else {
                 throw AntigravityQuotaError.invalidResponse
             }
+            var windows = Set<Bucket.Window>()
             let buckets = try group.buckets.compactMap { bucket -> Bucket? in
                 guard let window = Bucket.Window(rawValue: bucket.window) else { return nil }
-                guard !bucket.id.isEmpty, bucketIDs.insert(bucket.id).inserted,
+                guard !bucket.id.isEmpty, bucketIDs.insert(bucket.id).inserted, windows.insert(window).inserted,
                       (0...1).contains(bucket.remainingFraction) else {
                     throw AntigravityQuotaError.invalidResponse
                 }
@@ -311,84 +323,5 @@ final class AntigravityQuotaStore: ObservableObject {
                 }
             }
         }
-    }
-}
-
-/// Rendered by the common limits panel, in both the window and the expanded Notch.
-struct AntigravityQuotaSection: View {
-    @ObservedObject var store: AntigravityQuotaStore
-    let showUsed: Bool
-    let enlarged: Bool
-    let now: Date
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Antigravity")
-                    .font(.system(size: enlarged ? 13 : 11, weight: .semibold))
-                Spacer(minLength: 0)
-                Button { store.refresh() } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.plain)
-                .help("Refresh Antigravity quota")
-                .accessibilityLabel("Refresh Antigravity quota")
-                .disabled(store.refreshing)
-            }
-            switch store.state {
-            case .loading:
-                Text("Reading quota…")
-                    .foregroundStyle(.secondary)
-            case .unavailable(let error):
-                Text(error.message)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .ready(let snapshot):
-                if now.timeIntervalSince(snapshot.observedAt) > 300 {
-                    Text("Antigravity quota is stale. Refresh to see current balances.")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    ForEach(snapshot.groups) { group in
-                        Text(verbatim: group.name)
-                            .fontWeight(.medium)
-                        ForEach(group.buckets) { bucket in
-                            quotaRow(bucket)
-                        }
-                    }
-                }
-            }
-        }
-        .font(.system(size: enlarged ? 12 : 10))
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-    }
-
-    private func quotaRow(_ bucket: AntigravityQuotaSnapshot.Bucket) -> some View {
-        let fraction = bucket.displayedFraction(showUsed: showUsed)
-        return HStack(spacing: 6) {
-            Text(bucket.window.label)
-            ProgressView(value: fraction)
-                .progressViewStyle(.linear)
-                .tint(Color(nsColor: SessionSourceRegistry.resolvedBrandAccent(for: .antigravity)))
-                .frame(minWidth: 28, maxWidth: 48)
-                .accessibilityHidden(true)
-            Text(fraction, format: .percent.precision(.fractionLength(0...2)))
-                .monospacedDigit()
-                .foregroundStyle(bucket.isExhausted ? Color.red : Color.primary)
-            Spacer(minLength: 0)
-            if let reset = bucket.futureReset(at: now) {
-                Text(reset, format: .dateTime.month(.abbreviated).day().hour().minute())
-                    .foregroundStyle(.secondary)
-                    .help(reset.formatted(date: .complete, time: .complete))
-            } else if bucket.showsReset {
-                Text("Reset unavailable")
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Full")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
     }
 }
