@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [8.0] - 2026-12-03
+
 ### Highlights
 
 - **See which Antigravity session is using your quota.** Quota Meter shows 5-hour and weekly account balances and reset times for Gemini and Other. Claude and GPT models inside Antigravity use the Other pool. Turn on **Enable Antigravity tracking** in Settings → Usage Tracking.
