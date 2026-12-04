@@ -21,10 +21,10 @@ Open source. Your session history stays on your Mac. No telemetry.
 Requires macOS 14 or later.
 
 <p align="center">
-  <img src="docs/assets/sessions-main-window-with-current-quota.png" alt="Agent Sessions showing the selected Claude transcript and a floating Codex and Claude Quota Meter" width="100%" style="max-width:960px;border-radius:8px;"/>
+  <img src="docs/assets/antigravity-quota-meter-v8.png" alt="Quota Meter showing Gemini and Other balances and estimated weekly burn for Hydrogen and Sonnet sessions, alongside Codex and Claude Code" width="100%" style="max-width:760px;border-radius:8px;"/>
 </p>
 
-<p align="center"><em>Browse local conversations in Sessions and see live burn in the floating Quota Meter.</em></p>
+<p align="center"><em>Antigravity CLI sessions show their estimated burn under Gemini or Other, alongside Codex and Claude Code.</em></p>
 
 ## Install
 
@@ -46,6 +46,12 @@ Updates are signed, notarized, and delivered through Sparkle.
 - **See what a session used.** Session Info opens beside every supported agent transcript, showing immediate provider-neutral metadata and detailed model, token, activity, or pricing data when the source records it.
 - **Compare agent economics.** Analytics compares API-equivalent value and attributed quota by agent, model, and thinking effort, with explicit timing and coverage limits.
 - **Keep transcripts on your Mac.** Agent Sessions builds its search index locally and does not upload session history.
+
+<p align="center">
+  <img src="docs/assets/sessions-main-window-with-current-quota.png" alt="Agent Sessions showing the selected Claude transcript and a floating Codex and Claude Quota Meter" width="100%" style="max-width:960px;border-radius:8px;"/>
+</p>
+
+<p align="center"><em>Browse local conversations in Sessions and see live burn in the floating Quota Meter.</em></p>
 
 ## What's new
 

@@ -271,6 +271,7 @@
       margin: 40px auto 0;
       padding: 0 22px;
     }
+    .hero-shot.quota-hero { max-width: 804px; }
     .hero-shot img {
       width: 100%;
       height: auto;
@@ -499,16 +500,10 @@
     </div>
   </header>
 
-  <figure class="hero-shot" id="app-preview">
-    <picture>
-      <source media="(max-width: 560px)" type="image/webp" srcset="assets/sessions-main-window-mobile.webp" width="800" height="416">
-      <source type="image/webp" srcset="assets/sessions-main-window-with-current-quota.webp">
-      <img src="assets/sessions-main-window-with-current-quota.png"
-           alt="Agent Sessions with a Claude session selected and its transcript open"
-           fetchpriority="high"
-           width="2240" height="1568">
-    </picture>
-    <figcaption class="hero-caption">Select a session to open its transcript.</figcaption>
+  <figure class="hero-shot quota-hero">
+    <img src="assets/antigravity-quota-meter-v8.png" width="896" height="580" fetchpriority="high"
+         alt="Quota Meter showing Gemini and Other balances and estimated weekly burn for Hydrogen and Sonnet sessions, alongside Codex and Claude Code">
+    <figcaption class="hero-caption">Antigravity CLI sessions show their estimated burn under Gemini or Other, alongside Codex and Claude Code.</figcaption>
   </figure>
 
   <section class="band" id="features">
@@ -588,6 +583,18 @@
     </table>
     <p class="support-note">Quota Meter shows account limits for Codex, Claude, and Antigravity. It also shows token and cost rates for OpenCode sessions. Every agent above is searchable and browsable, appears in Analytics, and has a Session Info panel.</p>
   </section>
+
+  <figure class="hero-shot" id="app-preview">
+    <picture>
+      <source media="(max-width: 560px)" type="image/webp" srcset="assets/sessions-main-window-mobile.webp" width="800" height="416">
+      <source type="image/webp" srcset="assets/sessions-main-window-with-current-quota.webp">
+      <img src="assets/sessions-main-window-with-current-quota.png"
+           alt="Agent Sessions with a Claude session selected and its transcript open"
+           loading="lazy" decoding="async"
+           width="2240" height="1568">
+    </picture>
+    <figcaption class="hero-caption">Select a session to open its transcript.</figcaption>
+  </figure>
 
   <a id="cockpit"></a>
   <section class="band" id="quota-meter" style="padding-top:0;">
