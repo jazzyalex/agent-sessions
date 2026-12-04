@@ -28,5 +28,19 @@ layout: blog
   {% endif %}
   <p class="post-meta"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%B %-d, %Y" }}</time></p>
   {{ content }}
+  {% comment %}
+    Share row: plain links, no third-party scripts. Each link carries its channel
+    as `campaign` so GoatCounter attributes the visit (see Marketing/LINK_TAGGING.md).
+  {% endcomment %}
+  {% assign share_url = page.url | absolute_url %}
+  {% assign share_title = page.title | url_encode %}
+  <nav class="post-share" aria-label="Share this post">
+    <span class="post-share-label">Share</span>
+    <a href="https://x.com/intent/post?text={{ share_title }}&amp;url={{ share_url | append: '?campaign=x&ref=share' | url_encode }}" target="_blank" rel="noopener">X</a>
+    <a href="https://www.linkedin.com/sharing/share-offsite/?url={{ share_url | append: '?campaign=linkedin&ref=share' | url_encode }}" target="_blank" rel="noopener">LinkedIn</a>
+    <a href="https://news.ycombinator.com/submitlink?u={{ share_url | append: '?campaign=hn&ref=share' | url_encode }}&amp;t={{ share_title }}" target="_blank" rel="noopener">Hacker News</a>
+    <a href="https://www.reddit.com/submit?url={{ share_url | append: '?campaign=reddit&ref=share' | url_encode }}&amp;title={{ share_title }}" target="_blank" rel="noopener">Reddit</a>
+    <button type="button" data-copy="{{ share_url }}?campaign=link&amp;ref=share" onclick="navigator.clipboard.writeText(this.dataset.copy).then(()=>{this.textContent='Copied';setTimeout(()=>{this.textContent='Copy link'},1600)})">Copy link</button>
+  </nav>
   <p class="post-back"><a href="{{ '/blog/' | relative_url }}">&larr; The Rollout</a></p>
 </article>

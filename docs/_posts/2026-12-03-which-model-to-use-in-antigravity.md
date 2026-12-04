@@ -10,7 +10,11 @@ title_card:
   - { number: 1, symbol: H, name: Hydrogen, note: "Small and fast", size: 1, color: "#c9e6db" }
   - { number: 10, symbol: Ne, name: Neon, note: "The middle one", size: 2, color: "#f0cf9c" }
   - { number: 6, symbol: C, name: Carbon, note: "The big one", size: 3, color: "#cbd7e5" }
-image: /assets/antigravity-gemini-model-guide.png
+image:
+  path: /assets/antigravity-gemini-model-guide.png
+  width: 1200
+  height: 630
+  alt: "Hydrogen, Neon or Carbon: which Gemini is the big one? Three element tiles sized small, middle and big."
 summary: >-
   Carbon is the big one. Gas, heavier gas, solid: that’s the order of the
   Gemini 4 models. Here’s which to pick for the job in front of you, with

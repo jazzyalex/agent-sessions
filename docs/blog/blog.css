@@ -175,6 +175,48 @@ article.post th {
   font-weight: 600;
 }
 
+/* Share row at the end of a post. */
+.post-share {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 36px 0 0;
+  padding-top: 18px;
+  border-top: 1px solid var(--hair-strong);
+}
+
+.post-share-label {
+  margin-right: 4px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.post-share a,
+.post-share button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.post-share a:hover,
+.post-share button:hover {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  text-decoration: none;
+}
+
 .post-back {
   margin-top: 40px;
 }
