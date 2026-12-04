@@ -2,8 +2,30 @@
 layout: blog
 ---
 <article class="post">
+  {% if page.title_card %}
+  {% comment %}
+    Illustrated title as real HTML: the H1 is live text, the tiles come from the
+    post's `title_card` front matter. `page.image` stays the PNG for social cards.
+  {% endcomment %}
+  <header class="title-card">
+    <p class="title-card-eyebrow">The Rollout</p>
+    <h1>{{ page.title }}</h1>
+    {% if page.subtitle %}<p class="title-card-subtitle">{{ page.subtitle }}</p>{% endif %}
+    <ul class="title-card-tiles">
+      {% for tile in page.title_card %}
+      <li class="title-card-size-{{ tile.size | default: 2 }}" style="background: {{ tile.color }}">
+        <span class="title-card-number">{{ tile.number }}</span>
+        <span class="title-card-symbol">{{ tile.symbol }}</span>
+        <span class="title-card-name">{{ tile.name }}</span>
+        {% if tile.note %}<span class="title-card-note">{{ tile.note }}</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </header>
+  {% else %}
   <p class="eyebrow">The Rollout</p>
   <h1>{{ page.title }}</h1>
+  {% endif %}
   <p class="post-meta"><time datetime="{{ page.date | date_to_xmlschema }}">{{ page.date | date: "%B %-d, %Y" }}</time></p>
   {{ content }}
   <p class="post-back"><a href="{{ '/blog/' | relative_url }}">&larr; The Rollout</a></p>

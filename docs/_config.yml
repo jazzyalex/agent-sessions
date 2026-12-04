@@ -5,6 +5,8 @@ title: Agent Sessions
 description: >-
   Local history, search, and usage tracking for AI coding agents on macOS —
   Codex, Claude Code, Cursor, OpenCode, Copilot, and more.
+# Byline for post JSON-LD (jekyll-seo-tag) and the feed. Matches the guides' hand-written author.
+author: Alexander Malakhov
 url: "https://jazzyalex.github.io"
 baseurl: "/agent-sessions"
 timezone: America/Los_Angeles

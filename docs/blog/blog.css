@@ -44,6 +44,137 @@ article.post img {
   border-radius: 8px;
 }
 
+/* Text H1 kept for crawlers and screen readers when the title is an image card. */
+/* Illustrated title card. Fixed paper palette in both themes, so it matches
+   the social-card PNG. Sizes scale with the card width (cqw). */
+.title-card {
+  container-type: inline-size;
+  margin: 10px 0 14px;
+  padding: 5.4%;
+  border-radius: 8px;
+  background: #f5f2e9;
+  color: #162e36;
+}
+
+.title-card-eyebrow {
+  margin: 0;
+  padding-bottom: 2.6cqw;
+  border-bottom: max(1px, 0.18cqw) solid #162e36;
+  font-size: clamp(11px, 2cqw, 22px);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.title-card h1 {
+  max-width: none;
+  margin: 4.2cqw 0 5.4cqw;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(24px, 6.3cqw, 72px);
+  font-weight: 400;
+  line-height: 1.16;
+  letter-spacing: -0.005em;
+  text-wrap: balance;
+}
+
+.title-card:has(.title-card-subtitle) h1 { margin-bottom: 2.2cqw; }
+
+.title-card-subtitle {
+  max-width: 46em;
+  margin: 0 0 5cqw;
+  font-size: clamp(14px, 2.5cqw, 22px);
+  line-height: 1.45;
+}
+
+/* Tiles sit on one baseline and grow with `size` (1 small, 2 middle, 3 big),
+   so the card shows which model is the larger one. */
+.title-card-tiles {
+  display: flex;
+  align-items: flex-end;
+  gap: 2.4cqw;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.title-card-tiles li {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 1.8cqw 2.2cqw 2.2cqw;
+  border-radius: max(4px, 0.9cqw);
+  line-height: 1.1;
+}
+
+.title-card-size-1 { flex: 20 1 0; min-height: 15cqw; }
+.title-card-size-2 { flex: 27 1 0; min-height: 20cqw; }
+.title-card-size-3 { flex: 36 1 0; min-height: 26cqw; }
+
+.title-card-number { font-size: clamp(10px, 1.9cqw, 20px); }
+
+.title-card-symbol {
+  margin: auto 0 1.6cqw;
+  padding-top: 1cqw;
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.title-card-size-1 .title-card-symbol { font-size: clamp(22px, 5.6cqw, 62px); }
+.title-card-size-2 .title-card-symbol { font-size: clamp(28px, 7.6cqw, 84px); }
+.title-card-size-3 .title-card-symbol { font-size: clamp(36px, 10cqw, 112px); }
+
+.title-card-name { font-size: clamp(12px, 2.5cqw, 28px); }
+
+.title-card-note {
+  margin-top: 0.7cqw;
+  font-size: clamp(10px, 1.75cqw, 18px);
+  opacity: 0.72;
+}
+
+/* Full-window captures: use the whole column instead of the 720px figure cap. */
+.post-figure-wide img,
+.post-figure-wide video,
+.post-figure-wide figcaption {
+  max-width: 100%;
+}
+
+.post-figure video {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 560px;
+  margin: 0 auto;
+  border: 1px solid var(--hair-strong);
+  border-radius: 8px;
+}
+
+/* Markdown tables in posts. display:block lets a wide table scroll on a phone. */
+article.post table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 22px 0;
+  border-collapse: collapse;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+article.post th,
+article.post td {
+  padding: 10px 14px;
+  border: 1px solid var(--hair-strong);
+  text-align: left;
+  vertical-align: top;
+}
+
+article.post th {
+  background: var(--bg-sunken);
+  font-weight: 600;
+}
+
 .post-back {
   margin-top: 40px;
 }
