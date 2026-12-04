@@ -3,6 +3,148 @@ import XCTest
 
 final class QuotaDataPresentationTests: XCTestCase {
 
+    func testAntigravityQuotaReferenceReplaysSonnetHoldoutAndGeminiSpotCheck() throws {
+        let prices = RunwayPriceTable.makeForTesting().snapshot()
+        let rate = try referenceRate("claude-sonnet-5-5-low", prices: prices,
+                                     input: 18_166, cached: 8_689, output: 17)
+        XCTAssertEqual(rate.weeklyPercentPerHour, 0.859154, accuracy: 0.000001)
+        XCTAssertEqual(rate.fiveHourMinutesPerHour, 1.718317 * 3, accuracy: 0.000003)
+
+        let gemini = try referenceRate("gemini-4-neon-medium", prices: prices,
+                                       input: 7_398, cached: 11_974, output: 79)
+        XCTAssertEqual(gemini.weeklyPercentPerHour, 0.020981, accuracy: 0.000001)
+        XCTAssertEqual(gemini.fiveHourMinutesPerHour, 0.083917 * 3, accuracy: 0.000003)
+    }
+
+    func testAntigravityQuotaReferenceSharesEffortRatesAndCoversUnpricedModels() throws {
+        let prices = RunwayPriceTable.makeForTesting().snapshot()
+        let compact = try referenceRate("gemini-4-neon-xhigh", prices: prices)
+        XCTAssertEqual(compact, try referenceRate("Gemini 4 Neon (High)", prices: prices))
+        XCTAssertEqual(compact, try referenceRate("gemini-unpublished-low", prices: prices))
+        let unknown = try referenceRate("MODEL_PLACEHOLDER_M533", prices: prices)
+        XCTAssertEqual(unknown, try referenceRate("Claude Sonnet 5.5 (Medium)", prices: prices))
+        XCTAssertNotEqual(compact.weeklyPercentPerHour, unknown.weeklyPercentPerHour)
+        XCTAssertNil(prices.resolvedPrice(forModel: "MODEL_PLACEHOLDER_M533"))
+    }
+
+    func testAntigravityQuotaReferenceUsesModelThenPoolWithoutCombiningBalances() throws {
+        let table = RunwayPriceTable.makeForTesting()
+        let data = try referenceManifest(sequence: table.sequence + 1, fallback: 2, gemini: 4, neon: 8)
+        XCTAssertTrue(table.loadForTesting(json: data))
+        let prices = table.snapshot()
+        let reference = try XCTUnwrap(prices.antigravityQuota)
+        let events = [quotaEvents("gemini-4-neon"), quotaEvents("gemini-unpublished"), quotaEvents("claude-sonnet-5-5-low")]
+            .flatMap { $0 }
+        let rates = try XCTUnwrap(reference.rate(events: events, periodsPerHour: 2, prices: prices, now: Date()))
+        // Neon uses its model override, an unpriced Gemini uses the pool, and Sonnet uses the default.
+        XCTAssertEqual(try XCTUnwrap(rates.byPool[.gemini]).weeklyPercentPerHour, 72, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(rates.byPool[.claudeGPT]).fiveHourMinutesPerHour, 48, accuracy: 0.000001)
+        XCTAssertEqual(try referenceRate("gemini-4-neon-xhigh", prices: prices).weeklyPercentPerHour, 48, accuracy: 0.000001)
+        XCTAssertEqual(try referenceRate("opencode/deepseek-v4.1-flash", prices: prices).weeklyPercentPerHour, 0.6, accuracy: 0.000001)
+    }
+
+    func testAntigravityQuotaReferenceManifestRefreshKeepsLastGoodTable() throws {
+        let table = RunwayPriceTable.makeForTesting()
+        let start = table.sequence
+        let originalPriceRevision = table.semanticRevision
+        let valid = try referenceManifest(sequence: start + 1, fallback: 2, gemini: 4, neon: 8)
+        XCTAssertTrue(table.loadForTesting(json: valid))
+        let invalid = try referenceManifest(sequence: start + 2, fallback: 0, gemini: 4, neon: 8)
+        XCTAssertFalse(table.loadForTesting(json: invalid))
+        let missingModel = try referenceManifest(sequence: start + 2, fallback: 3, gemini: 4, neon: 8,
+                                                 referenceModel: "missing-model")
+        XCTAssertFalse(table.loadForTesting(json: missingModel))
+        XCTAssertEqual(table.sequence, start + 1)
+        XCTAssertEqual(table.snapshot().antigravityQuota?.fallback.weeklyPointsPerDollar, 2)
+        XCTAssertEqual(table.semanticRevision, originalPriceRevision)
+    }
+
+    func testAntigravityQuotaReferencesSurvivePriceOnlyRefreshAndRestart() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = RunwayManifestTestTransport()
+        let table = transport.makeTable(cacheDirectory: directory)
+        let sequence = table.sequence + 1
+        table.refreshInBackground()
+        try transport.complete(status: 200, data: referenceManifest(sequence: sequence, fallback: 2, gemini: 4, neon: 8))
+        transport.advance(seconds: 901)
+        table.refreshInBackground()
+        let pricesOnly = Data("""
+            {"version":2,"sequence":\(sequence + 1),"models":{
+             "example":{"inputPerMTok":1,"cachedInputPerMTok":0,"outputPerMTok":1}}}
+            """.utf8)
+        try transport.complete(status: 200, data: pricesOnly)
+        try pricesOnly.write(to: directory.appendingPathComponent(RunwayPriceTable.cacheFileName))
+
+        for candidate in [table, RunwayPriceTable(cacheDirectory: directory)] {
+            XCTAssertEqual(candidate.sequence, sequence + 1)
+            let prices = candidate.snapshot()
+            XCTAssertNil(prices.resolvedPrice(forModel: "gemini-4-neon"))
+            XCTAssertEqual(try referenceRate("gemini-unpublished", prices: prices).weeklyPercentPerHour, 12)
+        }
+    }
+
+    func testAntigravityQuotaPaceRequiresARecentAccountReading() throws {
+        let now = Date(timeIntervalSince1970: 1_796_249_888)
+        let snapshot = try AntigravityQuotaSnapshot.decode(antigravityQuotaPayload(), observedAt: now)
+        let pace = AntigravityObservedPace.Rate(tokensPerHour: 1200, dollarsPerHour: 0.5,
+                                               estimatedQuota: .init(weeklyPercentPerHour: 1, fiveHourMinutesPerHour: 2))
+        let state = AntigravityQuotaStore.State.ready(snapshot)
+        for presentation in [RunwayPresentation.weekly, .fiveHour] {
+            for unconfirmed in [AntigravityQuotaStore.State.unavailable(.accountUnavailable), .loading, .unavailable(.signedOut)] {
+                let result = AntigravityHUDSessions.displayedRate(pace, presentation: presentation,
+                                                                 allowsQuota: unconfirmed.allowsRunwayQuotaEstimates(at: now))
+                XCTAssertEqual(result.0, .tokensPerHour)
+                XCTAssertEqual(result.1, 1200)
+            }
+        }
+        let subscribed = AntigravityHUDSessions.displayedRate(pace, presentation: .weekly,
+                                                             allowsQuota: state.allowsRunwayQuotaEstimates(at: now))
+        XCTAssertEqual(subscribed.0, .weeklyPercentPerHour)
+        XCTAssertEqual(subscribed.1, 1)
+        XCTAssertFalse(state.allowsRunwayQuotaEstimates(at: now.addingTimeInterval(300)))
+        XCTAssertTrue(state.afterFailure(.timedOut, at: now.addingTimeInterval(120))
+            .allowsRunwayQuotaEstimates(at: now.addingTimeInterval(121)))
+        XCTAssertEqual(RunwayRateTextTestHook.text(1e25, unit: .quotaMinutesPerHour), "n/a")
+    }
+
+    private func referenceManifest(sequence: Int, fallback: Double, gemini: Double, neon: Double,
+                                   referenceModel: String = "claude-sonnet-5-5") throws -> Data {
+        func row(_ factor: Double, _ model: String) -> [String: Any] {
+            ["weeklyPointsPerDollar": factor, "fiveHourPointsPerDollar": 2 * factor, "fallbackPriceModel": model]
+        }
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(RunwayPriceTable.bundledJSON.utf8)) as? [String: Any])
+        object["sequence"] = sequence
+        object["antigravityQuota"] = [
+            "fallback": row(fallback, referenceModel),
+            "pools": ["gemini": row(gemini, "gemini-4-neon")],
+            "models": ["gemini-4-neon": row(neon, "gemini-4-neon"),
+                       "gemini-4-neon-xhigh": row(neon * 2, "gemini-4-neon")]
+        ]
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
+    private func quotaEvents(_ model: String, input: Int = 1_000_000, cached: Int = 0, output: Int = 0)
+        -> [TelemetryUsageEvent] {
+        AntigravityTelemetryAccumulator.accumulate(lines: [
+            """
+            {"type":"PLANNER_RESPONSE","model":"\(model)","created_at":"2026-12-03T20:01:00Z",
+             "input_tokens":\(input),"cache_read_tokens":\(cached),"output_tokens":\(output)}
+            """
+        ]).usageEvents
+    }
+
+    private func referenceRate(_ model: String, prices: RunwayPriceSnapshot,
+                               input: Int = 1_000_000, cached: Int = 0, output: Int = 0)
+        throws -> AntigravityQuotaReferenceTable.Rate {
+        let reference = try XCTUnwrap(prices.antigravityQuota)
+        let breakdown = try XCTUnwrap(reference.rate(events: quotaEvents(model, input: input, cached: cached, output: output),
+                                                     periodsPerHour: 1, prices: prices, now: Date()))
+        return try XCTUnwrap(breakdown.byPool[.init(model: model)])
+    }
+
     private func localized(_ resource: LocalizedStringResource) -> String {
         String(localized: resource)
     }
@@ -51,7 +193,7 @@ final class QuotaDataPresentationTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_796_249_888)
         let snapshot = try AntigravityQuotaSnapshot.decode(antigravityQuotaPayload(), observedAt: now)
         XCTAssertEqual(snapshot.groups.map(\.name), ["Gemini Models", "Claude and GPT models"])
-        XCTAssertEqual(snapshot.groups.map(\.compactLabel), ["Gemini", "Claude/GPT"])
+        XCTAssertEqual(snapshot.groups.map(\.compactLabel), ["Gemini", String(localized: "Other")])
         XCTAssertEqual(snapshot.groups[0].bucket(for: .fiveHour)?.id, "gemini-5h")
         XCTAssertEqual(snapshot.groups[0].bucket(for: .weekly)?.id, "gemini-weekly")
         XCTAssertNil(snapshot.groups[1].bucket(for: .fiveHour))

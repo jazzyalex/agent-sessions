@@ -6,7 +6,21 @@ All notable changes to this project will be documented in this file.
 
 ### Highlights
 
+- **See which Antigravity session is using your quota.** Quota Meter shows 5-hour and weekly account balances and reset times for Gemini and Other. Claude and GPT models inside Antigravity use the Other pool. Turn on **Enable Antigravity tracking** in Settings → Usage Tracking.
+- **Follow Gemini and Claude side by side.** Session Runway groups active Antigravity CLI sessions by their current model and shows estimated quota burn, tokens per hour, or estimated API-equivalent cost per hour. It reads local transcripts and requires no CLI hooks.
+- **Find Antigravity conversations by project.** Sessions uses saved project folders and generated titles when available. Child sessions appear beneath their parent. Open Antigravity Desktop and copy a conversation ID from the session actions.
+
+### Improvements
+
+- Quota Meter retains the latest Antigravity balance for up to five minutes during a temporary refresh failure and labels it while retrying.
+- Runway starts after a minute of observation and shows up to five minutes of activity. When account quota is unavailable, the quota views show token pace. Incomplete usage shows as unavailable.
+
+## [7.0.2] - 2026-12-02
+
+### Highlights
+
 - **The Desktop Quota Meter reopens without crashing.** It restores a usable size on the saved display when you switch back from Notch or relaunch. Drag the meter to move it, including while pinned. After updating, use View → Quota Meter to reopen a previously unpinned meter if needed. Based on #104 by @nostitos.
+- **Updated session format coverage.** Verified newer versions of Codex CLI, Claude Code, Antigravity, Copilot CLI, Hermes, Pi, Kimi Code, and DeepSeek Harness. Added transcript samples to cover changes in compaction, tool records, and model metadata.
 
 ### Bug Fixes
 
@@ -14,9 +28,6 @@ All notable changes to this project will be documented in this file.
 
 ### Improvements
 
-- Quota Meter keeps the last Antigravity quota reading for up to five minutes during a temporary connection failure and labels it while retrying.
-- Quota Meter shows Antigravity’s Gemini and Claude/GPT pools as two standard quota rows with the transparent Antigravity mark. Enable Antigravity usage tracking in Settings.
-- Antigravity sessions use saved project folders and generated titles, and child sessions appear under their parent. Desktop session actions open Antigravity and copy the conversation ID.
 - Economics can estimate Antigravity sessions that report Gemini 4 Neon with Medium or Extra High reasoning effort.
 
 ## [7.0.1] - 2026-11-24

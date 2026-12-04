@@ -1,6 +1,166 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Track Antigravity quota and find your conversations by project.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Track Antigravity quota and find your conversations by project."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟踪 Antigravity 配额，并按项目查找对话。"
+          }
+        }
+      }
+    },
+    "See Antigravity quota in action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See Antigravity quota in action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看 Antigravity 配额"
+          }
+        }
+      }
+    },
+    "See 5-hour and weekly balances for Gemini and Other. Session Runway shows estimated burn for active Antigravity CLI sessions. Turn on Antigravity tracking in Settings.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See 5-hour and weekly balances for Gemini and Other. Session Runway shows estimated burn for active Antigravity CLI sessions. Turn on Antigravity tracking in Settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看 Gemini 和其他模型的 5 小时及每周配额余额。Session Runway 会显示活跃 Antigravity CLI 会话的预估消耗速率。请在设置中启用 Antigravity 跟踪。"
+          }
+        }
+      }
+    },
+    "Find Antigravity conversations by project": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find Antigravity conversations by project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按项目查找 Antigravity 对话"
+          }
+        }
+      }
+    },
+    "Browse saved project folders and generated conversation titles. Child sessions appear under their parent when Antigravity records the relationship.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browse saved project folders and generated conversation titles. Child sessions appear under their parent when Antigravity records the relationship."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览已保存的项目文件夹和生成的对话标题。如果 Antigravity 记录了从属关系，子会话会显示在父会话下方。"
+          }
+        }
+      }
+    },
+    "Estimated quota burn from observed tokens and reference rates. Actual usage can vary by model and plan.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated quota burn from observed tokens and reference rates. Actual usage can vary by model and plan."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根据观察到的令牌数和参考速率估算配额消耗。实际用量可能因所用模型和套餐而异。"
+          }
+        }
+      }
+    },
+    "Tokens per hour from up to five minutes of observed usage.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tokens per hour from up to five minutes of observed usage."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根据最多五分钟观察到的用量计算每小时令牌数。"
+          }
+        }
+      }
+    },
+    "Estimated API-equivalent cost per hour from up to five minutes of observed usage.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated API-equivalent cost per hour from up to five minutes of observed usage."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根据最多五分钟观察到的用量估算每小时等效 API 费用。"
+          }
+        }
+      }
+    },
+    "Antigravity pace needs one minute of continuous observation.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity pace needs one minute of continuous observation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 速率需要持续观察一分钟。"
+          }
+        }
+      }
+    },
+    "Measuring Antigravity usage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Measuring Antigravity usage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在测量 Antigravity 用量"
+          }
+        }
+      }
+    },
     "Last read %lld min ago · retrying": {
       "comment": "Antigravity quota cache status, with minutes since the last successful reading.",
       "localizations": {
@@ -19102,6 +19262,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "输出"
+          }
+        }
+      }
+    },
+    "Other": {
+      "comment": "Compact Antigravity quota row label for the pool that includes Claude and GPT models.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他"
           }
         }
       }

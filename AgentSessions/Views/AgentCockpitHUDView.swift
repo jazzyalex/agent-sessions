@@ -29,6 +29,7 @@ enum HUDAgentType: Equatable {
     case codex
     case claude
     case opencode
+    case antigravity
     case shell
 
     var label: String {
@@ -36,6 +37,7 @@ enum HUDAgentType: Equatable {
         case .codex: return "Codex"
         case .claude: return "Claude"
         case .opencode: return "OpenCode"
+        case .antigravity: return "Antigravity"
         case .shell: return "Shell"
         }
     }
@@ -45,6 +47,7 @@ enum HUDAgentType: Equatable {
         case .codex: return .agentCodex
         case .claude: return .agentClaude
         case .opencode: return .agentOpenCode
+        case .antigravity: return .agentAntigravity
         case .shell: return .secondary
         }
     }
@@ -94,6 +97,7 @@ struct HUDRow: Identifiable, Equatable {
     let idleReason: HUDIdleReason?
     let activeSubagentCount: Int
     let navigationConfidence: HUDNavigationConfidence
+    let antigravityModelFamily: AntigravityQuotaSnapshot.ModelFamily?
 
     init(id: String,
          source: SessionSource,
@@ -119,7 +123,8 @@ struct HUDRow: Identifiable, Equatable {
          lastActivityTooltip: String? = nil,
          idleReason: HUDIdleReason? = nil,
          activeSubagentCount: Int = 0,
-         navigationConfidence: HUDNavigationConfidence = .none) {
+         navigationConfidence: HUDNavigationConfidence = .none,
+         antigravityModelFamily: AntigravityQuotaSnapshot.ModelFamily? = nil) {
         self.id = id
         self.source = source
         self.agentType = agentType
@@ -145,6 +150,7 @@ struct HUDRow: Identifiable, Equatable {
         self.idleReason = idleReason
         self.activeSubagentCount = activeSubagentCount
         self.navigationConfidence = navigationConfidence
+        self.antigravityModelFamily = antigravityModelFamily
     }
 
     static func == (lhs: HUDRow, rhs: HUDRow) -> Bool {
@@ -173,6 +179,7 @@ struct HUDRow: Identifiable, Equatable {
             && lhs.idleReason == rhs.idleReason
             && lhs.activeSubagentCount == rhs.activeSubagentCount
             && lhs.navigationConfidence == rhs.navigationConfidence
+            && lhs.antigravityModelFamily == rhs.antigravityModelFamily
     }
 }
 
@@ -216,6 +223,7 @@ struct LegacyMappedRow: Identifiable {
     let lastActivityAt: Date?
     let idleReason: HUDIdleReason?
     let isDefinitiveMatch: Bool
+    var antigravityModelFamily: AntigravityQuotaSnapshot.ModelFamily? = nil
 }
 
 struct SessionLookupIndexes {
@@ -301,13 +309,13 @@ enum OpenCodeHUDGroup {
         var seen: Set<String> = []
         // Incoming order is kept on purpose: `rowsForDisplay` already applies the
         // HUD's priority order and its hidden-window churn rules.
-        let openCodeRows = rows.filter { $0.source == .opencode && seen.insert($0.id).inserted }
-        guard !openCodeRows.isEmpty else { return nil }
-        let visible = Array(openCodeRows.prefix(maxVisibleSessions))
+        let providerRows = rows.filter { $0.source == .opencode && seen.insert($0.id).inserted }
+        guard !providerRows.isEmpty else { return nil }
+        let visible = Array(providerRows.prefix(maxVisibleSessions))
         return OpenCodeHUDGroupModel(
-            rows: openCodeRows,
+            rows: providerRows,
             visibleRows: visible,
-            overflowCount: openCodeRows.count - visible.count,
+            overflowCount: providerRows.count - visible.count,
             rates: rates,
             rateUnit: rateUnit
         )
@@ -437,6 +445,79 @@ private struct HUDWaitingCounts {
     let staleIdle: Int
 }
 
+struct AntigravityHUDSessions {
+    static let idleVisibility: TimeInterval = 15 * 60
+    var byGroupID: [String: [HUDRow]] = [:]
+    var ungrouped: [HUDRow] = []
+    var overflowCount = 0
+
+    var isEmpty: Bool { byGroupID.isEmpty && ungrouped.isEmpty }
+
+    static func observesPace(visibility: QuotaMeterRunwayVisibility,
+                             windowVisible: Bool, stripExpanded: Bool?) -> Bool {
+        // The Notch panel stays mounted while collapsed. Retain its observation
+        // window across hover cycles and withdraw demand when the strip is removed.
+        visibility != .alwaysOff && (windowVisible || stripExpanded != nil)
+    }
+
+    var observedTranscripts: Set<AntigravityTranscriptIdentity> {
+        Set((byGroupID.values.flatMap { $0 } + ungrouped).compactMap(Self.observedTranscript(for:)))
+    }
+
+    static func observedTranscript(for row: HUDRow) -> AntigravityTranscriptIdentity? {
+        guard row.source == .antigravity, row.navigationConfidence == .exact,
+              let id = row.resolvedSessionID, id == row.runtimeSessionID,
+              let path = row.logPath, path.hasSuffix("/.system_generated/logs/transcript.jsonl") else { return nil }
+        return AntigravityTranscriptIdentity(conversationID: id, path: CodexActiveSessionsModel.normalizePath(path))
+    }
+
+    static func displayedRate(_ pace: AntigravityObservedPace.Rate?, presentation: RunwayPresentation,
+                              allowsQuota: Bool) -> (RunwayRateUnit, Double?) {
+        if allowsQuota, let estimate = pace?.estimatedQuota {
+            if presentation == .weekly { return (.weeklyPercentPerHour, estimate.weeklyPercentPerHour) }
+            if presentation == .fiveHour { return (.quotaMinutesPerHour, estimate.fiveHourMinutesPerHour) }
+        }
+        return presentation == .dollar ? (.dollarsPerHour, pace?.dollarsPerHour) : (.tokensPerHour, pace?.tokensPerHour)
+    }
+
+    static func paceValue(for row: HUDRow, values: [AntigravityTranscriptIdentity: AntigravityPaceStore.Value])
+        -> AntigravityPaceStore.Value {
+        guard let identity = observedTranscript(for: row) else { return .unavailable }
+        let value = values[identity] ?? .measuring
+        if case .measured(let pace) = value, pace.rate(for: .init(family: row.antigravityModelFamily)) == nil {
+            return .unavailable
+        }
+        return value
+    }
+
+    static func hasRecentActivity(_ row: HUDRow, at now: Date, within interval: TimeInterval) -> Bool {
+        guard let activity = row.lastActivityAt else { return false }
+        return now.timeIntervalSince(activity) < interval
+    }
+
+    init(rows: [HUDRow], groups: [AntigravityQuotaSnapshot.Group], isVisible: Bool, now: Date = Date()) {
+        guard isVisible else { return }
+        var seen: Set<String> = []
+        let sessions = rows.filter {
+            $0.source == .antigravity
+                && ($0.liveState == .active || Self.hasRecentActivity($0, at: now, within: Self.idleVisibility))
+                && seen.insert($0.id).inserted
+        }
+        let visible = sessions.prefix(4)
+        overflowCount = sessions.count - visible.count
+        for row in visible {
+            if let family = row.antigravityModelFamily {
+                let matches = groups.filter { $0.modelFamily == family }
+                if matches.count == 1 {
+                    byGroupID[matches[0].id, default: []].append(row)
+                    continue
+                }
+            }
+            ungrouped.append(row)
+        }
+    }
+}
+
 private struct HUDPresentationInputs: Equatable {
     let canonicalRows: [HUDRow]
     let snapshotTimestamp: Date
@@ -491,6 +572,8 @@ struct SessionListFingerprint: Equatable {
 
     private struct FingerprintEntry: Equatable {
         let id: String
+        let antigravityPath: String?
+        let antigravityModelFamily: AntigravityQuotaSnapshot.ModelFamily?
         let modifiedAt: Date
         let eventCount: Int
         let eventsIsEmpty: Bool
@@ -504,6 +587,9 @@ struct SessionListFingerprint: Equatable {
         entries = sessions.map {
             FingerprintEntry(
                 id: $0.id,
+                antigravityPath: $0.source == .antigravity ? $0.filePath : nil,
+                antigravityModelFamily: $0.source == .antigravity
+                    ? $0.model.flatMap(AntigravityQuotaSnapshot.ModelFamily.init(model:)) : nil,
                 modifiedAt: $0.modifiedAt,
                 eventCount: $0.eventCount,
                 eventsIsEmpty: $0.events.isEmpty,
@@ -525,9 +611,11 @@ private final class AgentCockpitHUDDerivedStateModel: ObservableObject {
     private var codexSessions: [Session]
     private var claudeSessions: [Session]
     private var opencodeSessions: [Session]
+    private var antigravitySessions: [Session]
     private var codexSessionsFingerprint: SessionListFingerprint
     private var claudeSessionsFingerprint: SessionListFingerprint
     private var opencodeSessionsFingerprint: SessionListFingerprint
+    private var antigravitySessionsFingerprint: SessionListFingerprint
     private var lookupIndexes: SessionLookupIndexes
     private var presences: [CodexActivePresence] = []
     private var isCompact: Bool
@@ -580,17 +668,21 @@ private final class AgentCockpitHUDDerivedStateModel: ObservableObject {
     }
 #endif
 
-    init(codexIndexer: SessionIndexer, claudeIndexer: ClaudeSessionIndexer, opencodeIndexer: OpenCodeSessionIndexer, initialCompact: Bool) {
+    init(codexIndexer: SessionIndexer, claudeIndexer: ClaudeSessionIndexer, opencodeIndexer: OpenCodeSessionIndexer,
+         antigravityIndexer: AntigravitySessionIndexer? = nil, initialCompact: Bool) {
         codexSessions = codexIndexer.allSessions
         claudeSessions = claudeIndexer.allSessions
         opencodeSessions = opencodeIndexer.allSessions
+        antigravitySessions = antigravityIndexer?.allSessions ?? []
         codexSessionsFingerprint = SessionListFingerprint(codexSessions)
         claudeSessionsFingerprint = SessionListFingerprint(claudeSessions)
         opencodeSessionsFingerprint = SessionListFingerprint(opencodeSessions)
+        antigravitySessionsFingerprint = SessionListFingerprint(antigravitySessions)
         lookupIndexes = Self.buildSessionLookupIndexes(
             codexSessions: codexSessions,
             claudeSessions: claudeSessions,
-            opencodeSessions: opencodeSessions
+            opencodeSessions: opencodeSessions,
+            antigravitySessions: antigravitySessions
         )
         isCompact = initialCompact
 
@@ -640,6 +732,19 @@ private final class AgentCockpitHUDDerivedStateModel: ObservableObject {
                 guard fingerprint != opencodeSessionsFingerprint else { return }
                 opencodeSessionsFingerprint = fingerprint
                 opencodeSessions = sessions
+                sessionsGeneration &+= 1
+                rebuildLookupIndexes()
+                scheduleRebuild()
+            }
+            .store(in: &cancellables)
+
+        antigravityIndexer?.$allSessions
+            .sink { [weak self] sessions in
+                guard let self else { return }
+                let fingerprint = SessionListFingerprint(sessions)
+                guard fingerprint != antigravitySessionsFingerprint else { return }
+                antigravitySessionsFingerprint = fingerprint
+                antigravitySessions = sessions
                 sessionsGeneration &+= 1
                 rebuildLookupIndexes()
                 scheduleRebuild()
@@ -696,7 +801,8 @@ private final class AgentCockpitHUDDerivedStateModel: ObservableObject {
         lookupIndexes = Self.buildSessionLookupIndexes(
             codexSessions: codexSessions,
             claudeSessions: claudeSessions,
-            opencodeSessions: opencodeSessions
+            opencodeSessions: opencodeSessions,
+            antigravitySessions: antigravitySessions
         )
 #if DEBUG
         Self.recordDebugLookupRebuild()
@@ -775,9 +881,10 @@ private final class AgentCockpitHUDDerivedStateModel: ObservableObject {
     /// any model instance.
     static func buildSessionLookupIndexes(codexSessions: [Session],
                                           claudeSessions: [Session],
-                                          opencodeSessions: [Session] = []) -> SessionLookupIndexes {
-        let supportedSources: Set<SessionSource> = [.codex, .claude, .opencode]
-        let allSessions = codexSessions + claudeSessions + opencodeSessions
+                                          opencodeSessions: [Session] = [],
+                                          antigravitySessions: [Session] = []) -> SessionLookupIndexes {
+        let supportedSources: Set<SessionSource> = [.codex, .claude, .opencode, .antigravity]
+        let allSessions = codexSessions + claudeSessions + opencodeSessions + antigravitySessions
 
         var byLogPath: [String: Session] = [:]
         var bySessionID: [String: Session] = [:]
@@ -787,12 +894,15 @@ private final class AgentCockpitHUDDerivedStateModel: ObservableObject {
         byWorkspace.reserveCapacity(allSessions.count)
 
         for session in allSessions where supportedSources.contains(session.source) {
-            let logKey = CodexActiveSessionsModel.logLookupKey(
-                source: session.source,
-                normalizedPath: CodexActiveSessionsModel.normalizePath(session.filePath)
-            )
+            let path = session.source == .antigravity
+                ? AntigravitySessionDiscovery.normalizedPath(session.filePath)
+                : CodexActiveSessionsModel.normalizePath(session.filePath)
+            let logKey = CodexActiveSessionsModel.logLookupKey(source: session.source, normalizedPath: path)
             byLogPath[logKey] = AgentCockpitHUDView.preferredSession(existing: byLogPath[logKey], incoming: session)
 
+            // The same Antigravity ID can exist under both roots. Join it by
+            // selected transcript path and ID in the HUD, never by workspace.
+            guard session.source != .antigravity else { continue }
             for runtimeID in CodexActiveSessionsModel.liveSessionIDCandidates(for: session) {
                 let sid = runtimeID.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !sid.isEmpty else { continue }
@@ -976,7 +1086,6 @@ struct AgentCockpitHUDView: View {
 
     @AppStorage(PreferencesKey.codexUsageEnabled) private var codexUsageEnabledForLimits: Bool = false
     @AppStorage(PreferencesKey.claudeUsageEnabled) private var claudeUsageEnabledForLimits: Bool = false
-    @AppStorage(PreferencesKey.antigravityUsageEnabled) private var antigravityUsageEnabledForLimits = false
     @AppStorage(PreferencesKey.Agents.antigravityEnabled) private var antigravityAgentEnabledForLimits = true
     @AppStorage(PreferencesKey.Agents.codexEnabled) private var codexAgentEnabledForLimits: Bool = true
     @AppStorage(PreferencesKey.Agents.claudeEnabled) private var claudeAgentEnabledForLimits: Bool = true
@@ -997,7 +1106,7 @@ struct AgentCockpitHUDView: View {
     @EnvironmentObject private var claudeUsageModel: ClaudeUsageModel
 
     init(codexIndexer: SessionIndexer, claudeIndexer: ClaudeSessionIndexer, opencodeIndexer: OpenCodeSessionIndexer,
-         surface: QuotaMeterSurface = .window) {
+         antigravityIndexer: AntigravitySessionIndexer? = nil, surface: QuotaMeterSurface = .window) {
         self.codexIndexer = codexIndexer
         self.claudeIndexer = claudeIndexer
         self.opencodeIndexer = opencodeIndexer
@@ -1007,6 +1116,7 @@ struct AgentCockpitHUDView: View {
                 codexIndexer: codexIndexer,
                 claudeIndexer: claudeIndexer,
                 opencodeIndexer: opencodeIndexer,
+                antigravityIndexer: antigravityIndexer,
                 initialCompact: true
             )
         )
@@ -1262,7 +1372,8 @@ struct AgentCockpitHUDView: View {
                 header(activeCount: snapshot.activeCount, idleCount: snapshot.idleCount,
                        openCodeGroupVisible: OpenCodeHUDGroup.isVisible(rows: displayState.rowsForDisplay,
                                                                         detectionEnabled: activeEnabled,
-                                                                        openCodeEnabled: openCodeAgentEnabled))
+                                                                        openCodeEnabled: openCodeAgentEnabled)
+                           || antigravityPaceControlAvailable(rows: displayState.rowsForDisplay))
                     .background(Color.primary.opacity(0.04))
                     .transition(.move(edge: .top).combined(with: .opacity))
                 Rectangle()
@@ -1386,6 +1497,12 @@ struct AgentCockpitHUDView: View {
         compactToolbarRevealTask = nil
     }
 
+    private func antigravityPaceControlAvailable(rows: [HUDRow]) -> Bool {
+        activeEnabled && antigravityAgentEnabledForLimits
+            && QuotaMeterProviderVisibility.isVisible(.antigravity, hiddenProvidersRaw: quotaMeterHiddenProvidersRaw)
+            && !AntigravityHUDSessions(rows: rows, groups: [], isVisible: true).observedTranscripts.isEmpty
+    }
+
     @ViewBuilder
     private func header(activeCount _: Int, idleCount _: Int, openCodeGroupVisible: Bool) -> some View {
         let runwayControlAvailable = OpenCodeHUDGroup.controlAvailable(
@@ -1490,7 +1607,7 @@ struct AgentCockpitHUDView: View {
         switch provider {
         case .codex: return codexAgentEnabledForLimits && codexUsageEnabledForLimits
         case .claude: return claudeAgentEnabledForLimits && claudeUsageEnabledForLimits
-        case .antigravity: return antigravityAgentEnabledForLimits && antigravityUsageEnabledForLimits
+        case .antigravity: return antigravityAgentEnabledForLimits
         }
     }
 
@@ -1921,7 +2038,7 @@ struct AgentCockpitHUDView: View {
 
     private static func displayableLiveSummaryPresences(from presences: [CodexActivePresence],
                                                         lookupIndexes: SessionLookupIndexes?) -> [CodexActivePresence] {
-        let supportedSources: Set<SessionSource> = [.codex, .claude, .opencode]
+        let supportedSources: Set<SessionSource> = [.codex, .claude, .opencode, .antigravity]
         let showProbes = UserDefaults.standard.bool(forKey: PreferencesKey.Cockpit.showProbeSessionsInHUD)
         let filtered = presences.filter { presence in
             guard supportedSources.contains(presence.source) else { return false }
@@ -2016,7 +2133,7 @@ struct AgentCockpitHUDView: View {
                                              showProbePresences: Bool = false,
                                              cloudRows: [HUDRow] = [],
                                              now: Date = Date()) -> HUDRowsSnapshot {
-        let supportedSources: Set<SessionSource> = [.codex, .claude, .opencode]
+        let supportedSources: Set<SessionSource> = [.codex, .claude, .opencode, .antigravity]
         let allSessions = codexSessions + claudeSessions + opencodeSessions
         // S2: extracted to `SessionRowsBuilder` when this direct-join key
         // computation was duplicated byte-identically across live-row builders.
@@ -2067,23 +2184,30 @@ struct AgentCockpitHUDView: View {
                     continue
                 }
             }
-            let logNorm = presence.sessionLogPath.map(CodexActiveSessionsModel.normalizePath)
+            let isAntigravity = presence.source == .antigravity
+            let logNorm = presence.sessionLogPath.map {
+                isAntigravity ? AntigravitySessionDiscovery.normalizedPath($0) : CodexActiveSessionsModel.normalizePath($0)
+            }
             let presenceKey = CodexActiveSessionsModel.presenceKey(for: presence)
 
-            let resolvedByLogOrID = logNorm.flatMap { normalized in
+            let byPath = logNorm.flatMap { normalized in
                 lookupIndexes.byLogPath[CodexActiveSessionsModel.logLookupKey(source: presence.source, normalizedPath: normalized)]
-            } ?? Self.resolveBySessionID(presence.sessionId, source: presence.source, lookupIndexes: lookupIndexes)
+            }
+            let resolvedByLogOrID = isAntigravity
+                ? byPath.flatMap { $0.id == presence.sessionId ? $0 : nil }
+                : byPath ?? Self.resolveBySessionID(presence.sessionId, source: presence.source, lookupIndexes: lookupIndexes)
             let isDefinitiveMatch = resolvedByLogOrID != nil
-            let requiresOpenCodeIdentity = presence.source == .opencode
-            let candidate = resolvedByLogOrID
-                ?? (requiresOpenCodeIdentity ? nil : Self.resolveByWorkspace(presence.workspaceRoot, source: presence.source, lookupIndexes: lookupIndexes))
-                ?? fallbackSessionByPresenceKey[presenceKey]
+            let requiresExactIdentity = presence.source == .opencode || isAntigravity
+            let workspaceMatch = requiresExactIdentity ? nil
+                : Self.resolveByWorkspace(presence.workspaceRoot, source: presence.source, lookupIndexes: lookupIndexes)
+            let fallback = isAntigravity ? nil : fallbackSessionByPresenceKey[presenceKey]
+            let candidate = resolvedByLogOrID ?? workspaceMatch ?? fallback
 
             // Prevent multiple workspace-only matches from claiming the same session.
             // When the first-choice workspace match is already claimed, try to find
             // another unclaimed session in the same workspace from the pool.
             let session: Session?
-            if let candidate, !isDefinitiveMatch, !requiresOpenCodeIdentity {
+            if let candidate, !isDefinitiveMatch, !requiresExactIdentity {
                 if claimedSessionIDs.contains(candidate.id) {
                     // First choice taken — find another session in the same workspace
                     if let workspace = Self.normalizedWorkingDirectory(presence.workspaceRoot), !workspace.isEmpty {
@@ -2116,7 +2240,11 @@ struct AgentCockpitHUDView: View {
 
             let repo = Self.projectLabel(resolvedSession: session, presence: presence)
             let date = session?.modifiedAt ?? Self.parseSessionTimestamp(from: presence)
-            let lastActivityAt = activeCodex.lastActivityAt(for: presence) ?? date
+            let logActivityAt = activeCodex.lastActivityAt(for: presence)
+            // Seeing the same CLI PID on another poll is not task activity.
+            let lastActivityAt = isAntigravity
+                ? [logActivityAt, session?.modifiedAt, presence.startedAt].compactMap { $0 }.max()
+                : logActivityAt ?? date
             let liveState = activeCodex.liveState(for: presence)
             let idleReason = activeCodex.idleReason(for: presence)
 
@@ -2148,7 +2276,9 @@ struct AgentCockpitHUDView: View {
                 workingDirectory: session?.cwd ?? presence.workspaceRoot,
                 lastActivityAt: lastActivityAt,
                 idleReason: idleReason,
-                isDefinitiveMatch: isDefinitiveMatch
+                isDefinitiveMatch: isDefinitiveMatch,
+                antigravityModelFamily: isAntigravity
+                    ? session?.model.flatMap(AntigravityQuotaSnapshot.ModelFamily.init(model:)) : nil
             ))
         }
 
@@ -2202,7 +2332,8 @@ struct AgentCockpitHUDView: View {
                 activeSubagentCount: row.resolvedSessionID.flatMap { activeSubagentCounts[$0] }
                     ?? row.sessionID.flatMap { activeSubagentCounts[$0] }
                     ?? 0,
-                navigationConfidence: confidence
+                navigationConfidence: confidence,
+                antigravityModelFamily: row.antigravityModelFamily
             )
         }
 
@@ -2435,6 +2566,8 @@ struct AgentCockpitHUDView: View {
             return .claude
         case .opencode:
             return .opencode
+        case .antigravity:
+            return .antigravity
         default:
             return .shell
         }
@@ -2580,6 +2713,10 @@ struct AgentCockpitHUDView: View {
         let hasLogPath = presence.sessionLogPath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         if hasSessionID || hasLogPath { return false }
         if presence.source == .opencode { return true }
+        if presence.source == .antigravity {
+            return SessionRowsBuilder.shouldHideUnresolvedPresencePlaceholder(
+                presence, resolvedSession: resolvedSession, hasWorkspaceMatch: false)
+        }
 
         if presence.source == .codex { return !hasWorkspaceMatch }
 
@@ -2715,7 +2852,8 @@ struct AgentCockpitHUDView: View {
             workingDirectory: winner.workingDirectory ?? loser.workingDirectory,
             lastActivityAt: winner.lastActivityAt ?? loser.lastActivityAt,
             idleReason: winner.idleReason,
-            isDefinitiveMatch: winner.isDefinitiveMatch || loser.isDefinitiveMatch
+            isDefinitiveMatch: winner.isDefinitiveMatch || loser.isDefinitiveMatch,
+            antigravityModelFamily: winner.antigravityModelFamily
         )
     }
 
@@ -2760,11 +2898,13 @@ struct AgentCockpitHUDView: View {
     /// the HUD's derived-state model entirely).
     static func buildSessionLookupIndexes(codexSessions: [Session],
                                           claudeSessions: [Session],
-                                          opencodeSessions: [Session] = []) -> SessionLookupIndexes {
+                                          opencodeSessions: [Session] = [],
+                                          antigravitySessions: [Session] = []) -> SessionLookupIndexes {
         AgentCockpitHUDDerivedStateModel.buildSessionLookupIndexes(
             codexSessions: codexSessions,
             claudeSessions: claudeSessions,
-            opencodeSessions: opencodeSessions
+            opencodeSessions: opencodeSessions,
+            antigravitySessions: antigravitySessions
         )
     }
 
@@ -4065,6 +4205,10 @@ private struct HUDLimitsRowsPanel: View {
     /// This surface's identity in the rate store's demand.
     @State private var rateSurfaceID = UUID()
     @ObservedObject private var antigravityQuotaStore = AntigravityQuotaStore.shared
+    private let antigravityPaceStore = AntigravityPaceStore.shared
+    @StateObject private var antigravityShimmer = RunwayShimmerTicker()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PreferencesKey.antigravityUsageEnabled) private var antigravityUsageEnabled = false
     @AppStorage(PreferencesKey.Agents.antigravityEnabled) private var antigravityAgentEnabled = true
     @AppStorage(AntigravityCLISettings.Keys.binaryOverride) private var antigravityBinaryOverride = ""
@@ -4388,10 +4532,20 @@ private struct HUDLimitsRowsPanel: View {
                                                    showsRates: showsOpenCodeRates),
             rateUnit: showsOpenCodeRates ? OpenCodeSessionRate.unit(for: presentation) : nil
         )
+        let antigravitySessions = AntigravityHUDSessions(
+            rows: activeRows,
+            groups: antigravityGroups,
+            isVisible: detectionEnabled && antigravityAgentEnabled
+                && QuotaMeterProviderVisibility.isVisible(.antigravity, hiddenProvidersRaw: hiddenProvidersRaw),
+            now: clockNow
+        )
+        let observesAntigravityPace = AntigravityHUDSessions.observesPace(
+            visibility: runwayVisibility, windowVisible: quotaWindowVisible, stripExpanded: stripExpanded)
+        let antigravityDemand = observesAntigravityPace ? antigravitySessions.observedTranscripts : []
         Group {
-            // OpenCode-only: the group renders alone. "Usage tracking is off" is about
+            // Live session groups can render without account quotas. "Usage tracking is off" is about
             // quota sections, which the OpenCode group does not need.
-            if rows.isEmpty && openCodeGroup == nil && !showsAntigravity {
+            if rows.isEmpty && openCodeGroup == nil && antigravitySessions.isEmpty && !showsAntigravity {
                 emptyRow
             } else {
                 VStack(spacing: 0) {
@@ -4445,18 +4599,26 @@ private struct HUDLimitsRowsPanel: View {
                         }
                         runwayBlock(for: entry.source)
                     }
-                    if showsAntigravity {
+                    if showsAntigravity || !antigravitySessions.isEmpty {
                         if !rows.isEmpty {
                             Color.clear.frame(height: 7)
                             Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 1)
                         }
-                        antigravityRows(antigravityGroups, layout: layout)
+                        if showsAntigravity {
+                            antigravityRows(antigravityGroups, sessionsByGroup: antigravitySessions.byGroupID,
+                                            layout: layout)
+                            if !antigravityGroups.isEmpty && !antigravitySessions.ungrouped.isEmpty {
+                                Color.clear.frame(height: LayoutTokens.xs)
+                                Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 1)
+                            }
+                        }
+                        antigravitySessionRows(antigravitySessions.ungrouped, overflow: antigravitySessions.overflowCount)
                     }
                     // Last, and inside the measured region, so its height reaches
                     // `limitsWindowHeight`.
                     if let openCodeGroup {
                         HUDOpenCodeSessionsGroup(model: openCodeGroup,
-                                                showsGroupSeparator: !rows.isEmpty || showsAntigravity)
+                                                showsGroupSeparator: !rows.isEmpty || showsAntigravity || !antigravitySessions.isEmpty)
                     }
                 }
             }
@@ -4477,11 +4639,24 @@ private struct HUDLimitsRowsPanel: View {
         .onChange(of: openCodeRateDemand, initial: true) { _, demand in
             rateStore.setDemand(rateSurfaceID, demand)
         }
+        .onChange(of: showsOpenCodeRates && !reduceMotion && !antigravityDemand.isEmpty
+                  && maximumAntigravityPace > 0, initial: true) { _, active in
+            antigravityShimmer.setActive(active)
+        }
+        .onChange(of: antigravityDemand, initial: true) { _, demand in
+            antigravityPaceStore.setDemand(rateSurfaceID, demand)
+        }
+        .onChange(of: showsOpenCodeRates && !antigravityDemand.isEmpty && presentation != .token,
+                  initial: true) { _, needsReference in
+            if needsReference { RunwayPriceTable.shared.refreshInBackground() }
+        }
         .onChange(of: antigravityQuotaDemand, initial: true) { _, demand in
             antigravityQuotaStore.setDemand(rateSurfaceID, binaryOverride: demand)
         }
         .onDisappear {
             rateStore.setDemand(rateSurfaceID, nil)
+            antigravityPaceStore.setDemand(rateSurfaceID, [])
+            antigravityShimmer.setActive(false)
             antigravityQuotaStore.setDemand(rateSurfaceID, binaryOverride: nil)
         }
     }
@@ -4553,7 +4728,8 @@ private struct HUDLimitsRowsPanel: View {
     }
 
     @ViewBuilder
-    private func antigravityRows(_ groups: [AntigravityQuotaSnapshot.Group], layout: RowLayout) -> some View {
+    private func antigravityRows(_ groups: [AntigravityQuotaSnapshot.Group],
+                                 sessionsByGroup: [String: [HUDRow]], layout: RowLayout) -> some View {
         if groups.isEmpty {
             HStack(spacing: 8) {
                 HUDLimitsProviderIcon(provider: .antigravity)
@@ -4611,13 +4787,104 @@ private struct HUDLimitsRowsPanel: View {
                 .padding(.horizontal, 14)
                 .frame(height: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel(Text(verbatim: "Antigravity \(group.name)"))
+                .accessibilityLabel(Text(verbatim: "Antigravity \(group.compactLabel)"))
                 .help(Text(verbatim: "Antigravity · \(group.name)"))
                 .contextMenu {
                     Button("Refresh Antigravity quota") { antigravityQuotaStore.refresh() }
                         .disabled(antigravityQuotaStore.refreshing)
                 }
+                antigravitySessionRows(sessionsByGroup[group.id] ?? [])
             }
+        }
+    }
+
+    private var maximumAntigravityPace: Double {
+        activeRows.compactMap { row -> Double? in
+            guard let identity = AntigravityHUDSessions.observedTranscript(for: row),
+                  let value = antigravityPaceStore.values[identity] else { return nil }
+            return displayedAntigravityRate(value, row: row).1
+        }.max() ?? 0
+    }
+
+    private func displayedAntigravityRate(_ value: AntigravityPaceStore.Value, row: HUDRow) -> (RunwayRateUnit, Double?) {
+        let rate: AntigravityObservedPace.Rate?
+        if case .measured(let pace) = value {
+            rate = pace.rate(for: .init(family: row.antigravityModelFamily))
+        } else {
+            rate = nil
+        }
+        return AntigravityHUDSessions.displayedRate(rate, presentation: RunwayPresentation.current(raw: runwayPresentationRaw),
+                                                   allowsQuota: antigravityQuotaStore.state.allowsRunwayQuotaEstimates(at: clockNow))
+    }
+
+    @ViewBuilder
+    private func antigravitySessionRows(_ rows: [HUDRow], overflow: Int = 0) -> some View {
+        if !rows.isEmpty || overflow > 0 {
+            let showsPace = showsOpenCodeRates && (quotaWindowVisible || stripExpanded == true)
+            let peakByUnit = rows.reduce(into: [RunwayRateUnit: Double]()) { peaks, row in
+                guard let identity = AntigravityHUDSessions.observedTranscript(for: row),
+                      let value = antigravityPaceStore.values[identity] else { return }
+                let (unit, amount) = displayedAntigravityRate(value, row: row)
+                peaks[unit] = max(peaks[unit] ?? 1, amount ?? 0)
+            }
+            HUDRunwaySessionList(rows: rows, overflow: overflow) { index, row in
+                let title = CodexRunwayRecentSessionScanner.compactSessionTitle(row.displayName)
+                if showsPace {
+                    let value = AntigravityHUDSessions.paceValue(for: row, values: antigravityPaceStore.values)
+                    let (unit, rate) = displayedAntigravityRate(value, row: row)
+                    HUDRunwayGridRow(title: title, unit: unit, displayRate: rate ?? 0,
+                                     maxDisplayRate: peakByUnit[unit] ?? 1, confidence: rate == nil ? .waiting : .direct,
+                                     animationTick: antigravityShimmer.tick, index: index,
+                                     hideBarFromAccessibility: true) {
+                        antigravityPaceCell(value, unit: unit, rate: rate)
+                    }
+                    .help(Text(verbatim: row.displayName))
+                } else {
+                    Text(verbatim: title)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .help(Text(verbatim: row.displayName))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func antigravityPaceCell(_ value: AntigravityPaceStore.Value, unit: RunwayRateUnit, rate: Double?) -> some View {
+        switch value {
+        case .measuring:
+            RunwayMeasuringClock(size: QuotaMeterTextMetrics.runwayFontSize(enlarged: quotaMeterEnlarged),
+                                 reduceMotion: reduceMotion)
+                .accessibilityLabel("Measuring Antigravity usage")
+                .help("Antigravity pace needs one minute of continuous observation.")
+        case .unavailable:
+            Text("n/a")
+                .foregroundStyle(.secondary)
+                .help("Usage data for this session is incomplete.")
+        case .measured:
+            if let amount = rate {
+                let formatted = RunwayTimeFormatting.rate(amount, unit: unit)
+                let isQuotaEstimate = unit == .weeklyPercentPerHour || unit == .quotaMinutesPerHour
+                Text(verbatim: isQuotaEstimate && formatted.hasSuffix("/h") ? "≈\(formatted)" : formatted)
+                    .foregroundStyle(amount > 0 ? hudProjectionColor(colorScheme) : Color.secondary)
+                    .help(antigravityRateHelp(unit))
+            } else {
+                Text("n/a")
+                    .foregroundStyle(.secondary)
+                    .help("No API price for this session's recent usage.")
+            }
+        }
+    }
+
+    private func antigravityRateHelp(_ unit: RunwayRateUnit) -> Text {
+        switch unit {
+        case .quotaMinutesPerHour, .weeklyPercentPerHour:
+            Text("Estimated quota burn from observed tokens and reference rates. Actual usage can vary by model and plan.")
+        case .dollarsPerHour:
+            Text("Estimated API-equivalent cost per hour from up to five minutes of observed usage.")
+        case .tokensPerHour:
+            Text("Tokens per hour from up to five minutes of observed usage.")
         }
     }
 
@@ -5124,28 +5391,39 @@ private struct HUDOpenCodeSessionsGroup: View {
     }
 
     private var sessions: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(model.visibleRows.enumerated()), id: \.element.id) { index, row in
-                let value = OpenCodeHUDGroup.sessionID(for: row).flatMap { model.rates[$0] }
-                let cell = OpenCodeHUDGroup.rateCell(for: value)
-                Group {
-                    if let unit = model.rateUnit {
-                        rateRow(row, cell: cell, value: value, unit: unit, index: index)
-                    } else {
-                        HStack(spacing: HUDRunwayLayout.columnSpacing) {
-                            Text(verbatim: row.displayName)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 0)
-                            stateText(row)
-                        }
-                    }
+        HUDRunwaySessionList(rows: model.visibleRows, overflow: model.overflowCount) { index, row in
+            let value = OpenCodeHUDGroup.sessionID(for: row).flatMap { model.rates[$0] }
+            let cell = OpenCodeHUDGroup.rateCell(for: value)
+            if let unit = model.rateUnit {
+                rateRow(row, cell: cell, value: value, unit: unit, index: index)
+            } else {
+                HStack(spacing: HUDRunwayLayout.columnSpacing) {
+                    Text(verbatim: row.displayName)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    stateText(row)
                 }
-                .frame(height: QuotaMeterTextMetrics.runwayRowHeight(enlarged: quotaMeterEnlarged))
-                .accessibilityElement(children: .combine)
             }
-            if model.overflowCount > 0 {
-                Text(OpenCodeHUDGroup.overflowText(count: model.overflowCount))
+        }
+    }
+}
+
+private struct HUDRunwaySessionList<RowContent: View>: View {
+    let rows: [HUDRow]
+    let overflow: Int
+    @ViewBuilder let rowContent: (Int, HUDRow) -> RowContent
+    @AppStorage(PreferencesKey.quotaMeterEnlarged) private var quotaMeterEnlarged = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                rowContent(index, row)
+                    .frame(height: QuotaMeterTextMetrics.runwayRowHeight(enlarged: quotaMeterEnlarged))
+                    .accessibilityElement(children: .combine)
+            }
+            if overflow > 0 {
+                Text(OpenCodeHUDGroup.overflowText(count: overflow))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(height: QuotaMeterTextMetrics.runwayRowHeight(enlarged: quotaMeterEnlarged))
@@ -5160,6 +5438,35 @@ private struct HUDOpenCodeSessionsGroup: View {
             Rectangle()
                 .fill(Color.primary.opacity(0.08))
                 .frame(height: 0.5)
+        }
+    }
+}
+
+private struct HUDRunwayGridRow<RateCell: View>: View {
+    let title: String
+    let unit: RunwayRateUnit
+    let displayRate: Double
+    let maxDisplayRate: Double
+    let confidence: RunwayAttributionConfidence
+    let animationTick: Int
+    let index: Int
+    var hideBarFromAccessibility = false
+    @ViewBuilder let rateCell: () -> RateCell
+
+    var body: some View {
+        GeometryReader { proxy in
+            HStack(spacing: HUDRunwayLayout.columnSpacing) {
+                Text(title)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(width: HUDRunwayLayout.titleWidth(for: proxy.size.width, unit: unit),
+                           alignment: .leading)
+                rateCell()
+                    .frame(width: HUDRunwayLayout.rateWidth(for: unit), alignment: .trailing)
+                HUDRunwayLoadBar(displayRate: displayRate, maxDisplayRate: maxDisplayRate,
+                                 confidence: confidence, unit: unit, animationTick: animationTick, index: index)
+                    .accessibilityHidden(hideBarFromAccessibility)
+            }
         }
     }
 }
@@ -5288,24 +5595,10 @@ private struct HUDRunwayPanel: View {
     }
 
     private func runwayRow(_ row: RunwayPauseImpactRow, index: Int) -> some View {
-        GeometryReader { proxy in
-            let titleWidth = HUDRunwayLayout.titleWidth(for: proxy.size.width, unit: rateUnit)
-            HStack(spacing: HUDRunwayLayout.columnSpacing) {
-                Text(sessionLabel(row))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(width: titleWidth, alignment: .leading)
-                rateCell(quota: row.displayRate, confidence: row.confidence)
-                    .frame(width: HUDRunwayLayout.rateWidth(for: rateUnit), alignment: .trailing)
-                HUDRunwayLoadBar(
-                    displayRate: row.displayRate,
-                    maxDisplayRate: maxDisplayRate,
-                    confidence: row.confidence,
-                    unit: rateUnit,
-                    animationTick: shimmer.tick,
-                    index: index
-                )
-            }
+        HUDRunwayGridRow(title: sessionLabel(row), unit: rateUnit, displayRate: row.displayRate,
+                         maxDisplayRate: maxDisplayRate, confidence: row.confidence,
+                         animationTick: shimmer.tick, index: index) {
+            rateCell(quota: row.displayRate, confidence: row.confidence)
         }
         .frame(height: runwayRowHeight)
     }
@@ -5580,7 +5873,7 @@ enum RunwayTimeFormatting {
         guard confidence != .waiting else { return "0m/h" }
         guard confidence != .idle else { return "idle" }
         guard minutesPerHour.isFinite, minutesPerHour >= 0.5 else { return "quiet" }
-        let rounded = Int(ceil(minutesPerHour))
+        guard let rounded = Int(exactly: ceil(minutesPerHour)) else { return "n/a" }
         return "\(rounded)m/h"
     }
 }
@@ -6081,7 +6374,8 @@ private enum HUDLimitsQuotaRow {
             case .antigravity(let bucket):
                 guard bucket.showsReset else { return nil }
                 let formatted = formatReset(bucket.futureReset(at: now), kind: kind, now: now)
-                return "↻ \(formatted ?? "—")"
+                let reset = "↻ \(formatted ?? "—")"
+                return kind == "5h" ? "5h \(reset)" : reset
             }
         }
 
@@ -6399,7 +6693,6 @@ private struct HUDLimitsProviderText: View {
                             groupCaption(group)
                             if let reset = fiveHourResetLabel() {
                                 Text(reset)
-                                    .accessibilityLabel(Text(verbatim: "5h \(reset)"))
                             }
                         }
                     } else if fiveAbsent, let chip = fiveHourBurnChip {

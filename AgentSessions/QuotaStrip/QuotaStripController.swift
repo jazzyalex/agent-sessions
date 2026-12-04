@@ -28,6 +28,7 @@ final class QuotaStripController {
     private let codexIndexer: SessionIndexer
     private let claudeIndexer: ClaudeSessionIndexer
     private let opencodeIndexer: OpenCodeSessionIndexer
+    private let antigravityIndexer: AntigravitySessionIndexer?
     private let activeCodex: CodexActiveSessionsModel
     private let codexUsage: CodexUsageModel
     private let claudeUsage: ClaudeUsageModel
@@ -47,10 +48,12 @@ final class QuotaStripController {
     private let pollingID = UUID()
 
     init(codexIndexer: SessionIndexer, claudeIndexer: ClaudeSessionIndexer, opencodeIndexer: OpenCodeSessionIndexer,
+         antigravityIndexer: AntigravitySessionIndexer? = nil,
          activeCodex: CodexActiveSessionsModel, codexUsage: CodexUsageModel, claudeUsage: ClaudeUsageModel) {
         self.codexIndexer = codexIndexer
         self.claudeIndexer = claudeIndexer
         self.opencodeIndexer = opencodeIndexer
+        self.antigravityIndexer = antigravityIndexer
         self.activeCodex = activeCodex
         self.codexUsage = codexUsage
         self.claudeUsage = claudeUsage
@@ -113,7 +116,8 @@ final class QuotaStripController {
         model.contentMounted = true
         self.model = model
         let hud = AgentCockpitHUDView(codexIndexer: codexIndexer, claudeIndexer: claudeIndexer,
-                                      opencodeIndexer: opencodeIndexer, surface: .strip)
+                                      opencodeIndexer: opencodeIndexer,
+                                      antigravityIndexer: antigravityIndexer, surface: .strip)
             .environment(activeCodex)
             .environmentObject(codexUsage)
             .environmentObject(claudeUsage)

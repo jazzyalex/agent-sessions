@@ -4,12 +4,12 @@
 
 ## Find the agent session you need
 
-Search local conversations from [Codex](https://jazzyalex.github.io/agent-sessions/guides/codex-local-history.html?campaign=github&ref=readme-guide), [Claude Code](https://jazzyalex.github.io/agent-sessions/guides/claude-code-jsonl-history.html?campaign=github&ref=readme-guide), [Cursor](https://jazzyalex.github.io/agent-sessions/guides/cursor-agent-local-history.html?campaign=github&ref=readme-guide), and **13 other coding agents** in one Mac app. Read the transcript, find supported image outputs, and resume supported CLI sessions. For Codex and Claude, see which sessions are burning through your quota.
+Search local conversations from [Codex](https://jazzyalex.github.io/agent-sessions/guides/codex-local-history.html?campaign=github&ref=readme-guide), [Claude Code](https://jazzyalex.github.io/agent-sessions/guides/claude-code-jsonl-history.html?campaign=github&ref=readme-guide), [Cursor](https://jazzyalex.github.io/agent-sessions/guides/cursor-agent-local-history.html?campaign=github&ref=readme-guide), and **13 other coding agents** in one Mac app. Read the transcript, find supported image outputs, and resume supported CLI sessions. See live quota burn for Codex and Claude, and estimated burn for Antigravity CLI.
 
 Open source. Your session history stays on your Mac. No telemetry.
 
 <p align="center">
-  <a href="https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.1/AgentSessions-7.0.1.dmg"><b>Download Agent Sessions 7.0.1</b></a>
+  <a href="https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.2/AgentSessions-7.0.2.dmg"><b>Download Agent Sessions 7.0.2</b></a>
   ·
   <a href="https://jazzyalex.github.io/agent-sessions/?campaign=github&ref=readme-demo">See the product page</a>
   ·
@@ -26,7 +26,7 @@ Requires macOS 14 or later.
 
 ## Install
 
-Open [AgentSessions-7.0.1.dmg](https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.1/AgentSessions-7.0.1.dmg) and drag **Agent Sessions.app** into Applications, or install with Homebrew.
+Open [AgentSessions-7.0.2.dmg](https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.2/AgentSessions-7.0.2.dmg) and drag **Agent Sessions.app** into Applications, or install with Homebrew.
 
 ```bash
 brew install --cask jazzyalex/agent-sessions/agent-sessions
@@ -40,16 +40,16 @@ Updates are signed, notarized, and delivered through Sparkle.
 
 - **Find past work.** Search terms, phrases, file paths, complete session IDs, prefixes, and Boolean queries across local agent histories. Press Return to verify the full eligible history and see explicit coverage.
 - **Pick up where you left off.** Copy a resume command or open a supported CLI session in Terminal.app, iTerm2, Warp, Ghostty, or Macterm. Ghostty requires AppleScript support (verified with 1.4.0).
-- **See which session is burning your quota.** Track live per-session Codex and Claude burn against 5-hour and weekly windows, plus each OpenCode session's token or cost rate; switch between quota, tokens, and estimated API-equivalent cost. Weekly local estimates show pace without a run-out time.
+- **See which session is burning your quota.** Track live Codex and Claude burn, estimated Antigravity CLI burn, and OpenCode token and cost rates. Switch between quota, tokens, and estimated API-equivalent cost.
 - **See what a session used.** Session Info opens beside every supported agent transcript, showing immediate provider-neutral metadata and detailed model, token, activity, or pricing data when the source records it.
 - **Compare agent economics.** Analytics compares API-equivalent value and attributed quota by agent, model, and thinking effort, with explicit timing and coverage limits.
 - **Keep transcripts on your Mac.** Agent Sessions builds its search index locally and does not upload session history.
 
 ## What's new
 
+- [8.0](https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0) brings Antigravity account balances and live CLI Session Runway to Quota Meter. Browse Antigravity conversations by project, with generated titles and nested child sessions.
+- [7.0.2](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0.2) fixes the Desktop Quota Meter crash and verifies newer session formats across eight agents.
 - [7.0.1](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0.1) restores OpenCode 2.4.1 replies, ranks search results with excerpts, and lets you compare effort settings and open their transcripts in Economics.
-- [7.0](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0) verifies search coverage across local agent history, keeps large transcripts smoother, and adds Economics to Analytics.
-- [6.6](https://github.com/jazzyalex/agent-sessions/releases/tag/v6.6) adds Claude Code resume in VS Code, Macterm support, and updated model pricing.
 
 Browse [all release notes](https://github.com/jazzyalex/agent-sessions/releases) or read the [changelog](docs/CHANGELOG.md).
 
@@ -64,7 +64,7 @@ Browse and search 16 active agent formats and legacy Droid sessions. Session Inf
 | Cursor | Agents Window, CLI | Supported sessions |
 | GitHub Copilot CLI | CLI | Supported sessions |
 | OpenCode | Desktop, TUI | Supported sessions |
-| Antigravity | Desktop, CLI | Supported sessions |
+| Antigravity | Desktop, CLI | Supported CLI sessions |
 | Pi | CLI | Supported sessions |
 | Kimi Code | CLI | Supported sessions |
 | Grok CLI | CLI | Supported sessions |
@@ -81,7 +81,7 @@ Format-maintenance owners, verification dates, and tested versions are in [STEWA
 
 ## Quota Meter
 
-An account meter can tell you that 60% is used. Agent Sessions shows which active Codex or Claude session is spending it.
+See your account balances and which active sessions are spending them.
 
 - Per-session burn against available 5-hour and weekly windows.
 - Four views: 5-hour, weekly, tokens per hour, and estimated API-equivalent dollars per hour.
@@ -95,6 +95,17 @@ The dollar view estimates cost at API rates. [See the Quota Meter in the MacBook
 </p>
 
 The bars on the right show how quickly each active session is consuming its weekly quota.
+
+### Antigravity CLI
+
+Quota Meter shows your Antigravity account’s 5-hour and weekly balances and reset times for **Gemini** and **Other**. Claude and GPT models in Antigravity use the Other pool. Session Runway shows each active CLI session’s estimated pace under its pool. In Settings → Usage Tracking, turn on **Enable Antigravity tracking**.
+
+<details>
+  <summary>Watch Gemini Hydrogen and Claude Sonnet in Session Runway</summary>
+  <p align="center">
+    <img src="docs/assets/agy-runway.gif" alt="Antigravity Quota Meter showing Gemini Hydrogen under Gemini and Claude Sonnet under Other, with changing estimated weekly burn bars" width="100%" style="max-width:770px;border-radius:8px;"/>
+  </p>
+</details>
 
 ## Session Info
 

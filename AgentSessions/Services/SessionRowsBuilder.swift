@@ -650,6 +650,9 @@ enum SessionRowsBuilder {
         // An unidentified OpenCode process can be a server, a Home screen, or
         // another client. It must not count as a named running conversation.
         if presence.source == .opencode { return true }
+        if presence.source == .antigravity, kind == "interactive",
+           presence.publisher == "agent-sessions-process",
+           CodexActiveSessionsModel.normalizedTTY(presence.tty) != nil { return false }
 
         let hasRevealURL = presence.revealURL != nil
         let hasITermGuid = CodexActiveSessionsModel.itermSessionGuid(from: presence.terminal?.itermSessionId)?.isEmpty == false

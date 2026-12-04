@@ -195,6 +195,7 @@ protocol PresenceRootsResolving: Sendable {
     /// no identity is retitled or dropped.
     func claudeDesktopTitlesRoots() -> [URL]
     func opencodeSessionsRoots() -> [URL]
+    /// Antigravity terminal discovery expects the CLI brain first, then other roots.
     func antigravitySessionsRoots() -> [URL]
 }
 
@@ -1475,7 +1476,8 @@ actor PresenceEngine {
         let claudeCommandPIDs = agentPIDs.claude.sorted()
         let opencodeHeadlessPIDs = agentPIDs.headlessOpenCode
         let opencodeCommandPIDs = agentPIDs.openCode.sorted()
-        let antigravityCommandPIDs = agentPIDs.antigravity.sorted()
+        let antigravityPIDs = agentPIDs.antigravity.union(agentPIDs.headlessAntigravity)
+        let antigravityCommandPIDs = antigravityPIDs.sorted()
 
         guard let codexInfos = await discoverLsofPIDInfos(
             generation: generation,
@@ -1528,12 +1530,17 @@ actor PresenceEngine {
         } else {
             guard let discovered = await discoverLsofPIDInfos(
                 generation: generation,
-                queryArguments: ["-w", "-a", "-p", antigravityCommandPIDs.map(String.init).joined(separator: ","), "-u", user, "-nP", "-F", "pftn"],
+                queryArguments: ["-w", "-a", "-p", antigravityCommandPIDs.map(String.init).joined(separator: ","), "-u", user, "-nP", "-F", "pftna"],
                 sessionsRoots: antigravitySessionRoots,
                 source: .antigravity,
-                timeout: timeout
+                timeout: timeout,
+                headlessEligiblePIDs: agentPIDs.headlessAntigravity
             ) else { return nil }
-            antigravityInfos = discovered
+            antigravityInfos = CodexActiveSessionsModel.bindAntigravityCLIInfos(
+                discovered,
+                commands: commandInfos.filter { antigravityPIDs.contains($0.pid) },
+                cliRoot: antigravitySessionRoots.first
+            )
         }
         guard isCurrentRefreshGeneration(generation) else {
             markStaleRefreshDrop()
@@ -1590,6 +1597,7 @@ actor PresenceEngine {
                     (source == .codex && codexHeadlessPIDs.contains(info.pid))
                     || (source == .claude && claudeHeadlessPIDs.contains(info.pid))
                     || (source == .opencode && opencodeHeadlessPIDs.contains(info.pid))
+                    || (source == .antigravity && agentPIDs.headlessAntigravity.contains(info.pid))
                 var presence = CodexActivePresence()
                 presence.schemaVersion = 1
                 presence.publisher = "agent-sessions-process"
@@ -1610,6 +1618,7 @@ actor PresenceEngine {
                     assignedLogPaths.insert(logPath)
                 }
                 presence.pid = info.pid
+                if source == .antigravity { presence.startedAt = CodexActiveSessionsModel.antigravityProcessStartedAt(info.pid) }
                 presence.tty = CodexActiveSessionsModel.normalizedTTY(info.tty)
                 presence.openSessionLogPaths = info.openSessionLogPaths
                 presence.lastSeenAt = now
@@ -2010,7 +2019,10 @@ struct DefaultPresenceRootsResolver: PresenceRootsResolving {
         let defaults = UserDefaults.standard
         let override = defaults.string(forKey: PreferencesKey.Paths.antigravitySessionsRootOverride) ?? ""
         let discovery = AntigravitySessionDiscovery(customRoot: override.isEmpty ? nil : override)
-        return PresenceEngine.dedupRoots([discovery.sessionsRoot()])
+        var seen: Set<String> = []
+        return [discovery.cliSessionsRoot(), discovery.sessionsRoot()].filter {
+            seen.insert(AntigravitySessionDiscovery.normalizedPath($0.path)).inserted
+        }
     }
 }
 

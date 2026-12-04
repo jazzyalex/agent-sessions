@@ -12,6 +12,43 @@ final class AntigravityTranscriptParserTests: XCTestCase {
         return url
     }
 
+    func testLightweightModelUsesLatestPlannerModelWithoutModelSelection() throws {
+        let url = writeTranscript([
+            #"{"step_index":0,"type":"USER_INPUT","content":"Test"}"#,
+            #"{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-hydrogen-low"}"#,
+            #"{"step_index":2,"type":"PLANNER_RESPONSE","model":"claude-sonnet-5-5-low"}"#
+        ])
+        let session = try XCTUnwrap(AntigravityTranscriptParser.parse(at: url, forcedID: nil, includeEvents: false))
+        XCTAssertEqual(session.model, "claude-sonnet-5-5-low")
+    }
+
+    func testLegacyPlannerUsesSelectionAfterAnExplicitModelOverride() throws {
+        let lines = [
+            #"{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>Test</USER_REQUEST><USER_SETTINGS_CHANGE>`Model Selection` from None to Gemini 3.5 Flash (Medium).</USER_SETTINGS_CHANGE>"}"#,
+            #"{"step_index":1,"type":"PLANNER_RESPONSE","model":"claude-sonnet-5-5-low","input_tokens":10,"cache_read_tokens":0,"output_tokens":1}"#,
+            #"{"step_index":2,"type":"PLANNER_RESPONSE","model":" ","input_tokens":10,"cache_read_tokens":0,"output_tokens":1}"#
+        ]
+        let overrideOnly = writeTranscript(Array(lines.prefix(2)))
+        XCTAssertEqual(AntigravityTranscriptParser.parse(at: overrideOnly, forcedID: nil, includeEvents: false)?.model,
+                       "claude-sonnet-5-5-low")
+        let session = try XCTUnwrap(AntigravityTranscriptParser.parse(at: writeTranscript(lines), forcedID: nil, includeEvents: false))
+        let telemetry = AntigravityTelemetryAccumulator.accumulate(lines: lines)
+        let latestEvent = try XCTUnwrap(telemetry.usageEvents.last)
+        XCTAssertEqual(session.model, "Gemini 3.5 Flash (Medium)")
+        XCTAssertEqual(session.model, latestEvent.model)
+        XCTAssertEqual(AntigravityQuotaSnapshot.ModelFamily(model: session.model ?? ""), .gemini)
+
+        let noSelection = Array(lines.dropFirst())
+        let updated = writeTranscript(Array(noSelection.prefix(1)))
+        let previous = try XCTUnwrap(AntigravityTranscriptParser.parse(at: updated, forcedID: nil, includeEvents: false))
+        XCTAssertEqual(previous.model, "claude-sonnet-5-5-low")
+        try (noSelection.joined(separator: "\n") + "\n").write(to: updated, atomically: true, encoding: .utf8)
+        let unresolved = try XCTUnwrap(AntigravityTranscriptParser.parse(at: updated, forcedID: nil, includeEvents: false))
+        XCTAssertNil(unresolved.model)
+        let merged = try XCTUnwrap(AntigravitySessionIndexer.mergingParsedTranscript(unresolved, into: previous))
+        XCTAssertNil(merged.model)
+    }
+
     func testParsesUserAssistantToolEvents() throws {
         let url = writeTranscript([
             #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-06-26T21:16:16Z","content":"<USER_REQUEST>\nlist the files\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 3.5 Flash (Medium).\n</USER_SETTINGS_CHANGE>"}"#,

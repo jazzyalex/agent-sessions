@@ -2,15 +2,40 @@ import Combine
 import Foundation
 
 struct AntigravityQuotaSnapshot: Equatable, Sendable {
+    enum ModelFamily: Equatable, Sendable {
+        case gemini
+        case claudeGPT
+
+        init?(model: String) {
+            let name = model.split(separator: "/").last ?? ""
+            let words = name.lowercased().split { !$0.isLetter && !$0.isNumber }
+            let family = words.drop(while: { ["anthropic", "google", "openai"].contains($0) }).first
+            switch family {
+            case "gemini": self = .gemini
+            case "claude", "gpt", "codex": self = .claudeGPT
+            default: return nil
+            }
+        }
+    }
+
     struct Group: Identifiable, Equatable, Sendable {
         var id: String { name }
         let name: String
         let buckets: [Bucket]
 
+        var modelFamily: ModelFamily? {
+            guard !buckets.isEmpty else { return nil }
+            if buckets.allSatisfy({ $0.id.hasPrefix("gemini-") }) { return .gemini }
+            if buckets.allSatisfy({ $0.id.hasPrefix("3p-") }) { return .claudeGPT }
+            return nil
+        }
+
         var compactLabel: String {
-            if buckets.allSatisfy({ $0.id.hasPrefix("gemini-") }) { return "Gemini" }
-            if buckets.allSatisfy({ $0.id.hasPrefix("3p-") }) { return "Claude/GPT" }
-            return name
+            switch modelFamily {
+            case .gemini: return "Gemini"
+            case .claudeGPT: return String(localized: "Other")
+            case nil: return name
+            }
         }
 
         func bucket(for window: Bucket.Window) -> Bucket? {
@@ -280,6 +305,10 @@ final class AntigravityQuotaStore: ObservableObject {
         case ready(AntigravityQuotaSnapshot)
         case retrying(AntigravityQuotaSnapshot, AntigravityQuotaError)
         case unavailable(AntigravityQuotaError)
+
+        func allowsRunwayQuotaEstimates(at now: Date) -> Bool {
+            visibleSnapshot(at: now) != nil
+        }
 
         func visibleSnapshot(at now: Date) -> AntigravityQuotaSnapshot? {
             switch self {

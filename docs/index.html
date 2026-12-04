@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent Sessions — Search Codex, Claude, Antigravity, and Copilot History on macOS</title>
   <meta name="description"
-    content="Search Codex, Claude Code, Cursor and 13 other coding-agent histories on your Mac. Resume supported CLI sessions and track Codex and Claude quota burn." />
+    content="Search Codex, Claude Code, Cursor and 13 other coding-agent histories on your Mac. Resume supported CLI sessions and track quota burn for Codex, Claude, and Antigravity CLI." />
   <meta name="keywords"
     content="Codex history, Codex CLI sessions, Codex Desktop sessions, Codex VS Code sessions, Cursor Agent history, Cursor agent transcripts, Cline CLI history, Cline Desktop sessions, DeepSeek Harness history, Hermes state.db, Hermes Agent sessions, OpenClaw sessions, OpenClaw JSONL, AI coding agent history, local session browser, Claude Desktop, OpenCode SQLite, Antigravity CLI, GitHub Copilot CLI, Kimi Code history, Grok CLI history, Qwen Code history, macOS agent history" />
   <meta property="og:type" content="website">
@@ -36,7 +36,7 @@
     "url": "https://jazzyalex.github.io/agent-sessions/",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "macOS 14.0 or later",
-    "description": "Search local conversations from Codex, Claude Code, Cursor, and 13 other coding agents on macOS. Resume supported CLI sessions and track Codex and Claude quota burn.",
+    "description": "Search local conversations from Codex, Claude Code, Cursor, and 13 other coding agents on macOS. Resume supported CLI sessions and track quota burn for Codex, Claude, and Antigravity CLI.",
     "image": "https://jazzyalex.github.io/agent-sessions/assets/social-banners/agent-sessions-open-graph.png",
     "screenshot": "https://jazzyalex.github.io/agent-sessions/assets/quota-meter-session-burn.png",
     "downloadUrl": "https://github.com/jazzyalex/agent-sessions/releases/latest",
@@ -494,7 +494,7 @@
     <h1>Find the agent session you need.</h1>
     <p class="sub">Search local history from Codex, Claude Code, Cursor, and 13 other coding agents. Read the transcript and resume supported sessions.</p>
     <div class="cta-row">
-      <a class="btn primary" data-track-event="download-home-hero" href="https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.1/AgentSessions-7.0.1.dmg">Download Agent Sessions 7.0.1</a>
+      <a class="btn primary" data-track-event="download-home-hero" href="https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.2/AgentSessions-7.0.2.dmg">Download Agent Sessions 7.0.2</a>
       <a class="btn ghost" href="#app-preview">See it in action</a>
     </div>
   </header>
@@ -571,7 +571,7 @@
       <tr class="primary"><td class="name">Cursor</td><td class="surf">Agents Window &middot; CLI</td><td class="cap">Supported sessions</td><td class="cap quota">&mdash;</td></tr>
       <tr><td class="name">GitHub Copilot CLI</td><td class="surf">CLI</td><td class="cap">Supported sessions</td><td class="cap quota">&mdash;</td></tr>
       <tr><td class="name">OpenCode</td><td class="surf">Desktop &middot; TUI</td><td class="cap">Supported sessions</td><td class="cap quota"><span class="yes">Running sessions, rates</span></td></tr>
-      <tr><td class="name">Antigravity</td><td class="surf">Desktop &middot; CLI</td><td class="cap">Supported sessions</td><td class="cap quota">&mdash;</td></tr>
+      <tr><td class="name">Antigravity</td><td class="surf">Desktop &middot; CLI</td><td class="cap">Supported CLI sessions</td><td class="cap quota"><span class="yes">Account balances &middot; CLI estimates</span></td></tr>
       <tr><td class="name">Pi</td><td class="surf">CLI</td><td class="cap">Supported sessions</td><td class="cap quota">&mdash;</td></tr>
       <tr><td class="name">Kimi Code</td><td class="surf">CLI</td><td class="cap">Supported sessions</td><td class="cap quota">&mdash;</td></tr>
       <tr><td class="name">Grok CLI</td><td class="surf">CLI</td><td class="cap">Supported sessions</td><td class="cap quota">&mdash;</td></tr>
@@ -586,7 +586,7 @@
         <tr class="addrow"><td colspan="3"><a href="https://github.com/jazzyalex/agent-sessions/blob/main/docs/CONTRIBUTING.md">Add your agent&nbsp;&rarr;</a></td><td class="quota"></td></tr>
       </tbody>
     </table>
-    <p class="support-note">The Quota Meter reads Codex and Claude usage windows and lists running OpenCode sessions with their token or cost rate; OpenCode limits are not metered yet. Every agent above is searchable, browsable, counted in Analytics, and has a Session Info surface with source-appropriate detail.</p>
+    <p class="support-note">Quota Meter shows account limits for Codex, Claude, and Antigravity. It also shows token and cost rates for OpenCode sessions. Every agent above is searchable and browsable, appears in Analytics, and has a Session Info panel.</p>
   </section>
 
   <a id="cockpit"></a>
@@ -596,11 +596,11 @@
         <div class="copy">
           <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16a8 8 0 0 1 16 0"/><path d="M4 16h16"/><path d="m12 16 4-4.5"/><circle cx="12" cy="16" r="1.3" fill="currentColor" stroke="none"/></svg></div>
           <h3 style="font-size:28px;">Quota Meter</h3>
-          <p>How fast each session burns <em>your</em> plan — and how much you have left. Quota Meter reads your Codex and Claude 5-hour and weekly limits alongside active-session burn, so one glance shows which sessions use your quota and when each limit resets. Keep it in view:</p>
+          <p>See your 5-hour and weekly balances for Codex, Claude, and Antigravity alongside reset times and per-session burn.</p>
           <ul class="blist">
             <li><b>In the notch</b> — weekly Codex and Claude levels sit beside the MacBook camera, or at the top center of a display without a notch. Hover to open the full meter with session burn; move away and it folds back.</li>
-            <li><b>Always-on widget</b> — or keep it as a tiny desktop window with your Codex &amp; Claude 5h / weekly runway on screen.</li>
-            <li><b>Session Runway</b> — per-session burn bars show active Codex usage. Weekly local estimates include archived session history and show pace without a run-out time.</li>
+            <li><b>Always-on widget</b> — keep your balances and session burn on screen in a small floating window.</li>
+            <li><b>Session Runway</b> — per-session bars show live Codex and Claude burn and estimated Antigravity CLI burn.</li>
             <li><b>Priced per model</b> — the <code>$</code> lens rates each model in a session separately, so an Opus orchestrator driving Sonnet subagents is costed at what each actually runs at rather than blended into one number.</li>
             <li><b>Run-out predictions</b> — freshness-aware ETAs where the measured quota data supports them.</li>
             <li><b>Quota Meter alerts</b> — separate controls for predicted exhaustion vs. low-threshold warnings.</li>
@@ -610,6 +610,17 @@
           <video src="assets/quota-meter-notch.mp4" controls preload="none" playsinline
                  poster="assets/quota-meter-notch-poster.webp" width="972" height="566"
                  aria-label="Quota Meter in the MacBook notch: weekly Codex and Claude levels beside the camera open into the full meter with per-session burn rates on hover"></video>
+        </div>
+      </div>
+      <div class="feat span6 showcase" id="antigravity-runway">
+        <div class="copy">
+          <h3>Antigravity Session Runway</h3>
+          <p>See your Antigravity account’s 5-hour and weekly balances and resets for Gemini and Other. Active CLI sessions appear under the pool for their current model. The bars show estimated quota burn. You can also switch to tokens or estimated API-equivalent cost per hour.</p>
+        </div>
+        <div class="shots">
+          <video src="assets/agy-runway.mp4" controls preload="none" playsinline
+                 poster="assets/agy-runway.png" width="896" height="222"
+                 aria-label="Antigravity Session Runway showing estimated weekly burn for a Gemini Hydrogen session and a Claude Sonnet session"></video>
         </div>
       </div>
     </div>
@@ -642,7 +653,7 @@
       <h2 id="download-agent-sessions">Your agent history is already on your Mac.</h2>
       <p>Make it searchable, then return to the work that matters.</p>
       <div class="cta-row">
-        <a class="btn primary" data-track-event="download-home-final" href="https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.1/AgentSessions-7.0.1.dmg">Download Agent Sessions 7.0.1</a>
+        <a class="btn primary" data-track-event="download-home-final" href="https://github.com/jazzyalex/agent-sessions/releases/download/v7.0.2/AgentSessions-7.0.2.dmg">Download Agent Sessions 7.0.2</a>
         <a class="btn ghost" href="https://github.com/jazzyalex/agent-sessions/releases">Release notes</a>
       </div>
       <p class="meta-line">Open source<span class="dot">·</span>Your session history stays on your Mac<span class="dot">·</span>No app telemetry</p>

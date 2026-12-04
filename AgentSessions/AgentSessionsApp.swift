@@ -190,6 +190,7 @@ struct AgentSessionsApp: App {
     private var indexer: SessionIndexer { catalog.indexer(.codex, as: SessionIndexer.self) }
     private var claudeIndexer: ClaudeSessionIndexer { catalog.indexer(.claude, as: ClaudeSessionIndexer.self) }
     private var opencodeIndexer: OpenCodeSessionIndexer { catalog.indexer(.opencode, as: OpenCodeSessionIndexer.self) }
+    private var antigravityIndexer: AntigravitySessionIndexer { catalog.indexer(.antigravity, as: AntigravitySessionIndexer.self) }
     @StateObject private var archiveManager = SessionArchiveManager.shared
     @StateObject private var codexUsageModel = CodexUsageModel.shared
     @StateObject private var claudeUsageModel = ClaudeUsageModel.shared
@@ -1035,6 +1036,7 @@ extension AgentSessionsApp {
         let strip = QuotaStripController(codexIndexer: indexer,
                                          claudeIndexer: claudeIndexer,
                                          opencodeIndexer: opencodeIndexer,
+                                         antigravityIndexer: antigravityIndexer,
                                          activeCodex: activeCodexSessions,
                                          codexUsage: codexUsageModel,
                                          claudeUsage: claudeUsageModel)
@@ -1076,7 +1078,8 @@ extension AgentSessionsApp {
         AgentCockpitHUDView(
             codexIndexer: indexer,
             claudeIndexer: claudeIndexer,
-            opencodeIndexer: opencodeIndexer
+            opencodeIndexer: opencodeIndexer,
+            antigravityIndexer: antigravityIndexer
         )
         .environment(activeCodexSessions)
         .environmentObject(codexUsageModel)

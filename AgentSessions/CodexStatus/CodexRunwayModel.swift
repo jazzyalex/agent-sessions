@@ -2279,11 +2279,11 @@ enum CodexRunwayRecentSessionScanner {
         var parts: [String] = []
         if let title = customTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
            !title.isEmpty {
-            return compact(title)
+            return compactSessionTitle(title)
         }
         if let text = metadata.firstUserText?.trimmingCharacters(in: .whitespacesAndNewlines),
            !text.isEmpty {
-            return compact(text)
+            return compactSessionTitle(text)
         }
         if let nickname = metadata.nickname?.trimmingCharacters(in: .whitespacesAndNewlines),
            !nickname.isEmpty {
@@ -2292,17 +2292,17 @@ enum CodexRunwayRecentSessionScanner {
                !cwd.isEmpty {
                 parts.append(URL(fileURLWithPath: cwd).lastPathComponent)
             }
-            return compact(parts.joined(separator: " / "))
+            return compactSessionTitle(parts.joined(separator: " / "))
         }
         if let cwd = metadata.cwd?.trimmingCharacters(in: .whitespacesAndNewlines),
            !cwd.isEmpty {
             parts.append(URL(fileURLWithPath: cwd).lastPathComponent)
         }
         if parts.isEmpty { parts.append(fallbackID.replacingOccurrences(of: "rollout-", with: "")) }
-        return compact(parts.joined(separator: " / "))
+        return compactSessionTitle(parts.joined(separator: " / "))
     }
 
-    private static func compact(_ text: String) -> String {
+    static func compactSessionTitle(_ text: String) -> String {
         let collapsed = text
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")

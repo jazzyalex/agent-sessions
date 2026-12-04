@@ -1,0 +1,2 @@
+{"step_index":0,"type":"USER_INPUT","created_at":"2026-12-02T20:00:00Z","content":"Synthetic CLI turn"}
+{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-02T20:01:10Z","model":"fixture-model","input_tokens":100,"output_tokens":20,"cache_read_tokens":30}

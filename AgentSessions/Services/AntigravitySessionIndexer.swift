@@ -407,7 +407,7 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
     /// Bump when `AntigravityTranscriptParser` changes what it stores in a session
     /// row. Hydrated rows are otherwise skipped while mtime and size are unchanged,
     /// so a parser fix would never reach them.
-    static let parserGeneration = 2
+    static let parserGeneration = 4
     static let parserGenerationDefaultsKey = "AntigravityIndexParserGeneration"
 
     internal struct HydratedReconciliation {
@@ -606,7 +606,8 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
             selected[session.id] = record
             if !samePath || old?.surface != record.surface || old?.lightweightTitle != record.lightweightTitle
                 || old?.lightweightCwd != record.lightweightCwd || old?.parentSessionID != record.parentSessionID
-                || old?.subagentType != record.subagentType || old?.originSource != record.originSource {
+                || old?.subagentType != record.subagentType || old?.originSource != record.originSource
+                || old?.model != record.model {
                 changed.append(record)
             }
         }
@@ -658,12 +659,14 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
         }
         let repoName = (cwd == samePath?.lightweightCwd ? samePath?.lightweightRepoName : nil)
             ?? (cwd == parsed.lightweightCwd ? parsed.lightweightRepoName : nil)
+        // A fresh JSONL parse can clear the model when the latest response does not identify it.
+        let model = parsed.filePath.lowercased().hasSuffix(".jsonl") ? parsed.model : parsed.model ?? samePath?.model
         var session = Session(
             id: parsed.id,
             source: parsed.source,
             startTime: parsed.startTime ?? samePath?.startTime,
             endTime: parsed.endTime ?? samePath?.endTime,
-            model: parsed.model ?? samePath?.model,
+            model: model,
             filePath: parsed.filePath,
             fileSizeBytes: parsed.fileSizeBytes ?? samePath?.fileSizeBytes,
             eventCount: parsed.eventCount,

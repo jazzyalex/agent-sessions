@@ -70,7 +70,7 @@ final class AntigravitySessionDiscovery: SessionDiscovery {
         return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gemini/antigravity/brain")
     }
 
-    private func cliSessionsRoot() -> URL {
+    func cliSessionsRoot() -> URL {
         if let c = cliRoot, !c.isEmpty { return URL(fileURLWithPath: c) }
         return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".gemini/antigravity-cli/brain")
     }

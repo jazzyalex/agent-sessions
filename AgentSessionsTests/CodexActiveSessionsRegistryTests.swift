@@ -488,6 +488,225 @@ final class CodexActiveSessionsRegistryTests: XCTestCase {
         )
     }
 
+    func testAntigravityLsofBindsOnlyOneCanonicalTranscript() {
+        let root = "/test/antigravity-cli/brain"
+        let transcript = "\(root)/conv-cli/.system_generated/logs/transcript.jsonl"
+        let other = "\(root)/conv-other/.system_generated/logs/transcript.jsonl"
+        let text = """
+        p889
+        fcwd
+        tDIR
+        n/test/workspace
+        f0
+        tCHR
+        n/dev/ttys032
+        f13
+        tREG
+        n\(root)/conv-cli/artifact.md
+        f14
+        tREG
+        n\(root)/conv-cli/transcript.jsonl
+        f27
+        tREG
+        n\(transcript)
+        """
+        let unique = CodexActiveSessionsModel.parseLsofMachineOutput(text, sessionsRoots: [root], source: .antigravity)
+        XCTAssertEqual(unique[889]?.sessionID, "conv-cli")
+        XCTAssertEqual(unique[889]?.sessionLogPath, transcript)
+        XCTAssertFalse(unique[889]?.openSessionLogPaths.contains("\(root)/conv-cli/transcript.jsonl") ?? true)
+        let ambiguous = CodexActiveSessionsModel.parseLsofMachineOutput(
+            text + "\nf29\ntREG\nn\(other)", sessionsRoots: [root], source: .antigravity
+        )
+        XCTAssertNil(ambiguous[889]?.sessionLogPath)
+        XCTAssertNil(ambiguous[889]?.sessionID)
+    }
+
+    func testAntigravityCLIRejectsDesktopTranscriptButKeepsLegacyMarkdownAndUnboundTTY() {
+        let cli = "/test/antigravity-cli/brain"
+        let desktop = "/test/antigravity/brain"
+        let transcript = "\(desktop)/conv-a/.system_generated/logs/transcript.jsonl"
+        let artifact = "\(desktop)/conv-a/artifact.md"
+        let ps = [CodexActiveSessionsModel.PSCommandInfo(pid: 1, tty: "ttys001", command: "agy")]
+        let lsof = """
+        p1
+        f0
+        tCHR
+        n/dev/ttys001
+        f10
+        tREG
+        n\(transcript)
+        """
+        let info = CodexActiveSessionsModel.parseLsofMachineOutput(
+            lsof, sessionsRoots: [cli, desktop], source: .antigravity
+        )
+        let unbound = CodexActiveSessionsModel.bindAntigravityCLIInfos(
+            info, commands: ps, cliRoot: cli,
+            processForPID: { _ in .init(executablePath: "/bin/agy", arguments: ["agy"]) })
+        XCTAssertEqual(unbound[1]?.tty, "ttys001")
+        XCTAssertNil(unbound[1]?.sessionLogPath)
+        XCTAssertNil(unbound[1]?.sessionID)
+        let withArtifact = CodexActiveSessionsModel.parseLsofMachineOutput(
+            lsof + "\nf11\ntREG\nn\(artifact)", sessionsRoots: [cli, desktop], source: .antigravity
+        )
+        XCTAssertEqual(withArtifact[1]?.sessionLogPath, artifact)
+    }
+
+    func testAntigravityTerminalResumeBindsExistingCLILogAndRejectsInvalidTargets() {
+        let root = "/test/antigravity-cli/brain"
+        let path = "\(root)/conv-cli/.system_generated/logs/transcript.jsonl"
+        let variants: [(Int, String, String?)] = [
+            (1, "agy --conversation conv-cli", "ttys001"),
+            (2, "agy --conversation missing", "ttys002"),
+            (3, "agy --conversation ../conv-cli", "ttys003"),
+            (4, "agy --conversation=conv-cli --conversation=conv-cli", "ttys004"),
+            (5, "agy --conversation conv-cli --remote-agent", "ttys005"),
+            (6, "agy --conversation conv-cli", nil),
+            (7, "agy --prompt-interactive --conversation conv-cli", "ttys007")
+        ]
+        let commands = variants.map { CodexActiveSessionsModel.PSCommandInfo(pid: $0.0, tty: $0.2, command: $0.1) }
+        let result = CodexActiveSessionsModel.bindAntigravityCLIInfos(
+            [:], commands: commands, cliRoot: root,
+            processForPID: { pid in
+                variants.first { $0.0 == pid }.map {
+                    .init(executablePath: "/bin/agy", arguments: $0.1.split(separator: " ").map(String.init))
+                }
+            },
+            isRegularFile: { $0.path == path }
+        )
+        XCTAssertEqual(Set(result.keys), [1, 2, 3, 4, 5, 7])
+        XCTAssertTrue(result.values.filter { $0.pid != 1 }.allSatisfy { $0.sessionLogPath == nil && $0.sessionID == nil })
+        XCTAssertEqual(result[1]?.sessionID, "conv-cli")
+        XCTAssertEqual(result[1]?.sessionLogPath, path)
+    }
+
+    func testAntigravityTerminalUsesOpenPresenceFileForCurrentConversation() {
+        let root = "/test/antigravity-cli/brain"
+        let id = "a1eeeeee-1111-4111-9111-111111111111"
+        let otherID = "b2eeeeee-2222-4222-9222-222222222222"
+        let path = "\(root)/\(id)/.system_generated/logs/transcript.jsonl"
+        let otherPath = "\(root)/\(otherID)/.system_generated/logs/transcript.jsonl"
+        let lock = "/test/antigravity-cli/presence/\(id).lock"
+        let otherLock = "/test/antigravity-cli/presence/\(otherID).lock"
+        let terminal = "p432\nf0\nar\ntCHR\nn/dev/ttys001"
+
+        func bind(_ files: String, arguments: [String] = ["agy"]) -> CodexActiveSessionsModel.LsofPIDInfo? {
+            let infos = CodexActiveSessionsModel.parseLsofMachineOutput(
+                terminal + files, sessionsRoots: [root], source: .antigravity
+            )
+            let command = CodexActiveSessionsModel.PSCommandInfo(pid: 432, tty: "ttys001", command: arguments.joined(separator: " "))
+            return CodexActiveSessionsModel.bindAntigravityCLIInfos(
+                infos, commands: [command], cliRoot: root,
+                processForPID: { _ in .init(executablePath: "/bin/agy", arguments: arguments) },
+                isRegularFile: { [path, otherPath].contains($0.path) }
+            )[432]
+        }
+
+        let held = "\nf111\nau\ntREG\nn\(lock)"
+        XCTAssertEqual(bind(held)?.sessionID, id)
+        XCTAssertEqual(bind(held)?.sessionLogPath, path)
+        XCTAssertEqual(bind(held, arguments: ["agy", "--conversation", otherID])?.sessionLogPath, path)
+        XCTAssertNil(bind("\nf111\nar\ntREG\nn\(lock)")?.sessionLogPath)
+        XCTAssertNil(bind("\nf111\nau\ntREG\nn/test/antigravity/presence/\(id).lock")?.sessionLogPath)
+        XCTAssertNil(bind(held + "\nf112\nau\ntREG\nn\(otherLock)")?.sessionLogPath)
+        XCTAssertNil(bind(held + "\nf112\nau\ntREG\nn\(otherPath)")?.sessionLogPath)
+    }
+
+    func testAntigravityTerminalBindingDeduplicatesByTTYThenPIDAndKeepsAmbiguityUnbound() {
+        let root = "/test/antigravity-cli/brain"
+        let path = "\(root)/conv-a/.system_generated/logs/transcript.jsonl"
+        let other = "\(root)/conv-b/.system_generated/logs/transcript.jsonl"
+        let infos: [Int: CodexActiveSessionsModel.LsofPIDInfo] = [
+            3: .init(pid: 3, cwd: "/test", tty: "ttys003", openSessionLogPaths: [path]),
+            4: .init(pid: 4, cwd: "/test", tty: "ttys004", openSessionLogPaths: [path]),
+            5: .init(pid: 5, cwd: "/test", tty: "ttys005", openSessionLogPaths: [path, other]),
+            6: .init(pid: 6, cwd: "/test", tty: "ttys006", openSessionLogPaths: [path, other])
+        ]
+        let commands: [CodexActiveSessionsModel.PSCommandInfo] = [
+            .init(pid: 2, tty: "ttys002", command: "agy --conversation=conv-a"),
+            .init(pid: 3, tty: "ttys003", command: "agy"),
+            .init(pid: 4, tty: "ttys004", command: "agy"),
+            .init(pid: 5, tty: "ttys005", command: "agy"),
+            .init(pid: 6, tty: "ttys006", command: "agy --conversation=conv-b")
+        ]
+        let result = CodexActiveSessionsModel.bindAntigravityCLIInfos(
+            infos, commands: commands, cliRoot: root,
+            processForPID: { pid in
+                commands.first { $0.pid == pid }.map {
+                    .init(executablePath: "/bin/agy", arguments: $0.command.split(separator: " ").map(String.init))
+                }
+            },
+            isRegularFile: { [path, other].contains($0.path) }
+        )
+        XCTAssertEqual(Set(result.keys), [2, 5, 6])
+        XCTAssertEqual(result[2]?.sessionID, "conv-a")
+        XCTAssertNil(result[5]?.sessionID)
+        XCTAssertNil(result[5]?.sessionLogPath)
+        XCTAssertEqual(result[6]?.sessionID, "conv-b")
+    }
+
+    func testAntigravityUnboundTTYExcludesWrappersAndUtilityCommands() {
+        let cli = "/test/antigravity-cli/brain"
+        let commands: [CodexActiveSessionsModel.PSCommandInfo] = [
+            .init(pid: 501, tty: "ttys001", command: "/bin/sh -c agy"),
+            .init(pid: 502, tty: "ttys002", command: "agy usage"),
+            .init(pid: 503, tty: "ttys003", command: "agy"),
+            .init(pid: 504, tty: "ttys004", command: "agy --prompt-interactive some text")
+        ]
+        let argv: [Int: [String]] = [
+            501: ["/bin/sh", "-c", "agy"],
+            502: ["agy", "usage"],
+            503: ["agy"],
+            504: ["agy", "--prompt-interactive", "some text"]
+        ]
+        let found = CodexActiveSessionsModel.bindAntigravityCLIInfos(
+            [:], commands: commands, cliRoot: cli,
+            processForPID: { pid in
+                argv[pid].map { .init(executablePath: pid == 501 ? "/bin/sh" : "/bin/agy", arguments: $0) }
+            }
+        )
+        XCTAssertEqual(Set(found.keys), [503, 504])
+        XCTAssertTrue(found.values.allSatisfy { $0.sessionID == nil })
+    }
+
+    func testAntigravityHeadlessRequiresCLIIdentityAndIgnoresFlagsInsidePrompt() {
+        let cli = "/test/antigravity-cli/brain"
+        let path = "\(cli)/resume/.system_generated/logs/transcript.jsonl"
+        let open = "\(cli)/open/.system_generated/logs/transcript.jsonl"
+        let args: [Int: [String]] = [
+            1: ["agy", "--print", "literal --conversation resume"],
+            2: ["agy", "--print=any prompt", "--conversation", "resume"],
+            3: ["agy", "usage", "--json", "--conversation", "ignore"],
+            4: ["agy", "--print", "short turn"],
+            5: ["/Applications/Antigravity.app/Contents/MacOS/antigravity", "--conversation", "ignore"],
+            6: ["agy", "--version"],
+            7: ["agy", "--help"],
+            8: ["agy", "quota"],
+            9: ["agy", "--print", "appears to be a CLI"]
+        ]
+        let commands = args.map { pid, argv in
+            CodexActiveSessionsModel.PSCommandInfo(pid: pid, tty: nil, command: argv.joined(separator: " "))
+        }
+        let matches = CodexActiveSessionsModel.agentProcessMatches(from: commands)
+        XCTAssertFalse(matches.headlessAntigravity.contains(5))
+        let infos: [Int: CodexActiveSessionsModel.LsofPIDInfo] = [3, 4, 5, 6, 7, 8, 9].reduce(into: [:]) { result, pid in
+            result[pid] = .init(pid: pid, openSessionLogPaths: [open])
+        }
+        let found = CodexActiveSessionsModel.bindAntigravityCLIInfos(
+            infos, commands: commands, cliRoot: cli,
+            processForPID: { pid in
+                args[pid].map {
+                    let executable = pid == 9 ? "/Applications/Antigravity.app/Contents/Helpers/agy" : "/bin/agy"
+                    return .init(executablePath: executable, arguments: $0)
+                }
+            },
+            isRegularFile: { $0.path == path }
+        )
+        XCTAssertEqual(Set(found.keys), [2, 4])
+        XCTAssertEqual(found[2]?.sessionLogPath, path)
+        XCTAssertEqual(found[4]?.sessionLogPath, open)
+        XCTAssertNil(found[2]?.tty)
+    }
+
     func testClaudeSessionDiscoveredViaPIDBasedLsofQuery() {
         // Simulates the output from `lsof -p {PID}` (the ps fallback path),
         // NOT from `lsof -c claude` (which returns nothing because Claude Code

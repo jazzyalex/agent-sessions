@@ -1834,6 +1834,287 @@ final class ExpandedTelemetryProviderTests: XCTestCase {
                        "Kimi usage.record components are incomplete or malformed.")
     }
 
+    private func antigravityTail(_ fixture: String) throws -> (URL, AntigravityTranscriptIdentity) {
+        let url = directory.appendingPathComponent("test-id/.system_generated/logs/transcript.jsonl")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fixtureURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/AntigravityLiveSessions/\(fixture).jsonl")
+        try Data(contentsOf: fixtureURL).write(to: url)
+        return (url, AntigravityTranscriptIdentity(conversationID: "test-id",
+                                                  path: AntigravitySessionDiscovery.normalizedPath(url.path)))
+    }
+
+    func testAntigravityObserverCountsOnlyNewCommittedRecordsAndRebaselinesOnReplacement() throws {
+        let (url, identity) = try antigravityTail("partial-tail")
+        let reader = AntigravityRecentUsageReader()
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        func poll(_ cursor: AntigravityRecentUsageReader.Cursor? = nil) -> AntigravityRecentUsageReader.Observation {
+            reader.observe(identity, cliRoot: directory.path, previous: cursor, now: now)
+        }
+        guard case .baseline(let baseline) = poll() else { return XCTFail("No baseline") }
+        let file = try FileHandle(forWritingTo: url)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        let valid = #"{"type":"PLANNER_RESPONSE","created_at":"2026-12-02T20:01:00Z","input_tokens":12,"output_tokens":3,"cache_read_tokens":5}"#
+        try file.write(contentsOf: Data((#"ONSE"}"# + "\n" + valid).utf8))
+        guard case .appended(let partial, let pending) = poll(baseline) else { return XCTFail("Partial line") }
+        XCTAssertTrue(pending.isEmpty)
+        try file.write(contentsOf: Data("\n".utf8))
+        guard case .appended(let completed, let events) = poll(partial) else { return XCTFail("No append") }
+        XCTAssertEqual(events.map(\.topLineTokens), [20])
+        XCTAssertNil(events.first?.completedAt)
+        guard case .appended(let unchanged, let repeated) = poll(completed) else { return XCTFail("Unchanged file") }
+        XCTAssertTrue(repeated.isEmpty)
+
+        try file.write(contentsOf: Data((#"{"type":"PLANNER_RESPONSE","created_at":"2026-12-02T20:01:00Z"}"# + "\n").utf8))
+        guard case .incomplete(let invalid) = poll(unchanged) else { return XCTFail("Invalid planner row") }
+        try Data((valid + "\n").utf8).write(to: url, options: .atomic)
+        guard case .baseline = poll(invalid) else { return XCTFail("Replacement must rebaseline") }
+    }
+
+    func testAntigravityObservedPaceStartsAfterOneMinuteAndLevelsOffAtFiveMinutes() throws {
+        let now = ContinuousClock().now
+        let recorded = AntigravityTelemetryAccumulator.accumulate(lines: [
+            #"{"type":"PLANNER_RESPONSE","model":"gemini-3.8-flash-medium","created_at":"2026-12-02T20:01:00Z","input_tokens":1000000,"output_tokens":0,"cache_read_tokens":0}"#
+        ]).usageEvents
+        let prices = RunwayPriceTable.shared.snapshot()
+        let expectedUSD = try XCTUnwrap(TelemetryCostCalculator.price(
+            events: recorded, fallbackSlices: [], snapshot: prices, recordsCacheWrites: false).estimate.apiEquivalentUSD)
+        var pace = AntigravityPaceWindow()
+        pace.reset(at: now)
+        for tick in 1..<12 {
+            XCTAssertNil(pace.append(tick == 1 ? recorded : [], at: now + .seconds(tick * 5), prices: prices))
+        }
+        let early = try XCTUnwrap(pace.append([], at: now + .seconds(60), prices: prices)?.rate(for: .gemini))
+        XCTAssertEqual(early.tokensPerHour, 60_000_000)
+        XCTAssertEqual(early.dollarsPerHour, expectedUSD * 60)
+        for tick in 13..<60 { _ = pace.append([], at: now + .seconds(tick * 5), prices: prices) }
+        let measured = try XCTUnwrap(pace.append([], at: now + .seconds(300), prices: prices)?.rate(for: .gemini))
+        XCTAssertEqual(measured.tokensPerHour, 12_000_000)
+        XCTAssertEqual(measured.dollarsPerHour, expectedUSD * 12)
+        let settled = try XCTUnwrap(pace.append([], at: now + .seconds(305), prices: prices)?.rate(for: .gemini))
+        XCTAssertEqual(settled.tokensPerHour, 0)
+        XCTAssertEqual(settled.dollarsPerHour, 0)
+        XCTAssertEqual(settled.estimatedQuota?.weeklyPercentPerHour, 0)
+        XCTAssertNil(pace.append(recorded, at: now + .seconds(321), prices: prices), "discard work seen after a gap")
+    }
+
+    func testAntigravityObservedPaceKeepsTokensWhenPriceIsUnknown() throws {
+        let (_, identity) = try antigravityTail("cli")
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        guard case .loaded(_, .events(let events)) = AntigravityRecentUsageReader().read(
+            identity, cliRoot: directory.path, now: now) else { return XCTFail("Missing fixture events") }
+        let prices = RunwayPriceTable.makeForTesting().snapshot()
+        let start = ContinuousClock().now
+        var pace = AntigravityPaceWindow()
+        pace.reset(at: start)
+        for tick in 1..<60 { _ = pace.append([], at: start + .seconds(tick * 5), prices: prices) }
+        let value = try XCTUnwrap(pace.append(events, at: start + .seconds(300), prices: prices)?.rate(for: .unclassified))
+        XCTAssertEqual(value.tokensPerHour, 1_800)
+        XCTAssertNil(value.dollarsPerHour)
+        XCTAssertGreaterThan(try XCTUnwrap(value.estimatedQuota).weeklyPercentPerHour, 0)
+    }
+
+    func testAntigravityPaceKeepsAllLensesInTheSelectedPool() throws {
+        let records = AntigravityTelemetryAccumulator.accumulate(lines: [
+            #"{"type":"PLANNER_RESPONSE","model":"claude-sonnet-5-5-low","input_tokens":100,"cache_read_tokens":0,"output_tokens":0}"#,
+            #"{"type":"PLANNER_RESPONSE","model":"gemini-4-neon-xhigh","input_tokens":900,"cache_read_tokens":0,"output_tokens":0}"#
+        ]).usageEvents
+        let start = ContinuousClock().now
+        let prices = RunwayPriceTable.makeForTesting().snapshot()
+        var pace = AntigravityPaceWindow()
+        pace.reset(at: start)
+        for tick in 1..<12 { _ = pace.append(tick == 1 ? records : [], at: start + .seconds(tick * 5), prices: prices) }
+        let sample = try XCTUnwrap(pace.append([], at: start + .seconds(60), prices: prices))
+        let gemini = try XCTUnwrap(sample.rate(for: .gemini))
+        let claude = try XCTUnwrap(sample.rate(for: .claudeGPT))
+        XCTAssertNil(sample.rate(for: .unclassified))
+        XCTAssertEqual(gemini.tokensPerHour, 54_000)
+        XCTAssertEqual(claude.tokensPerHour, 6_000)
+        XCTAssertEqual(try XCTUnwrap(gemini.dollarsPerHour), 0.162, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(gemini.estimatedQuota).weeklyPercentPerHour, 0.162 * 0.833396, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(claude.estimatedQuota).weeklyPercentPerHour, 0.012 * 22.989924, accuracy: 0.000001)
+    }
+
+    func testAntigravityMalformedCounterKeepsSelectionAndSuppressesPaceUntilItAgesOut() throws {
+        let (url, identity) = try antigravityTail("cli")
+        let selection = antigravityInput(1, from: "None", to: "Gemini 3.6 Flash (Medium)")
+        try Data((selection + "\n").utf8).write(to: url)
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        let reader = AntigravityRecentUsageReader()
+        func poll(_ cursor: AntigravityRecentUsageReader.Cursor? = nil) -> AntigravityRecentUsageReader.Observation {
+            reader.observe(identity, cliRoot: directory.path, previous: cursor, now: now)
+        }
+        let file = try FileHandle(forWritingTo: url)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        let baseline = poll()
+        guard case .baseline(let initialCursor) = baseline else { return XCTFail("Missing baseline") }
+        let start = ContinuousClock().now
+        let prices = RunwayPriceTable.makeForTesting().snapshot()
+        var sample = AntigravityPaceStore.Sample()
+        XCTAssertEqual(sample.accept(baseline, at: start, prices: prices), .measuring)
+
+        let bad = #"{"type":"PLANNER_RESPONSE","created_at":"2026-12-02T20:01:00Z","input_tokens":12}"#
+        try file.write(contentsOf: Data((bad + "\n").utf8))
+        let failure = poll(initialCursor)
+        guard case .incomplete(let invalid) = failure else { return XCTFail("Expected incomplete usage") }
+        XCTAssertEqual(sample.accept(failure, at: start + .seconds(5), prices: prices), .unavailable)
+
+        for seconds in stride(from: 10, to: 300, by: 5) {
+            XCTAssertEqual(sample.accept(poll(invalid), at: start + .seconds(seconds), prices: prices), .unavailable)
+        }
+        try file.write(contentsOf: Data((antigravityPlanner(3, input: 1000) + "\n").utf8))
+        let recovered = poll(invalid)
+        guard case .appended(let cursor, let events) = recovered else { return XCTFail("Missing recovered usage") }
+        XCTAssertEqual(events.first?.model, "Gemini 3.6 Flash (Medium)")
+        XCTAssertEqual(sample.accept(recovered, at: start + .seconds(300), prices: prices), .unavailable)
+        guard case .measured(let measured) = sample.accept(poll(cursor), at: start + .seconds(305), prices: prices) else {
+            return XCTFail("Expected the incomplete record to age out")
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(measured.rate(for: .gemini)).tokensPerHour, 0)
+    }
+
+    func testAntigravityBoundedBaselineDoesNotReportZeroWhenPoolIsUnknown() throws {
+        let (url, identity) = try antigravityTail("cli")
+        let selection = antigravityInput(1, from: "None", to: "Gemini 3.6 Flash (Medium)")
+        let largeRecord = #"{"type":"SYSTEM_MESSAGE","content":""#
+            + String(repeating: "x", count: AntigravityRecentUsageReader.maxBytes) + #""}"#
+        try Data((selection + "\n" + largeRecord + "\n").utf8).write(to: url)
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        let reader = AntigravityRecentUsageReader()
+        guard case .baseline(let cursor) = reader.observe(identity, cliRoot: directory.path, previous: nil, now: now) else {
+            return XCTFail("Missing baseline")
+        }
+        let file = try FileHandle(forWritingTo: url)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: Data((antigravityPlanner(3, input: 1000) + "\n").utf8))
+        guard case .appended(_, let events) = reader.observe(identity, cliRoot: directory.path, previous: cursor, now: now) else {
+            return XCTFail("Missing appended usage")
+        }
+        XCTAssertEqual(events.first?.freshInputTokens, 1000)
+        XCTAssertNil(events.first?.model)
+        let start = ContinuousClock().now
+        let prices = RunwayPriceTable.makeForTesting().snapshot()
+        var pace = AntigravityPaceWindow()
+        pace.reset(at: start)
+        for seconds in stride(from: 5, to: 60, by: 5) {
+            _ = pace.append(seconds == 5 ? events : [], at: start + .seconds(seconds), prices: prices)
+        }
+        let measured = try XCTUnwrap(pace.append([], at: start + .seconds(60), prices: prices))
+        XCTAssertNil(measured.rate(for: .gemini))
+        XCTAssertNil(measured.rate(for: .claudeGPT))
+        let unclassified = try XCTUnwrap(measured.rate(for: .unclassified))
+        XCTAssertGreaterThan(unclassified.tokensPerHour, 0)
+        XCTAssertNil(unclassified.estimatedQuota)
+    }
+
+    func testAntigravityObserverRecoversModelSelectionAtEOFWithoutRecountingHistory() throws {
+        let (url, identity) = try antigravityTail("cli")
+        let before = [antigravityInput(1, from: "None", to: "Gemini 3.6 Flash (Medium)"),
+                      #"{"type":"PLANNER_RESPONSE","model":"claude-sonnet-5-5-low","created_at":"2026-12-02T20:01:00Z","input_tokens":900,"output_tokens":1,"cache_read_tokens":0}"#]
+        try Data((before.joined(separator: "\n") + "\n").utf8).write(to: url)
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        let reader = AntigravityRecentUsageReader()
+        guard case .baseline(let cursor) = reader.observe(identity, cliRoot: directory.path, previous: nil, now: now) else {
+            return XCTFail("Missing baseline")
+        }
+        let file = try FileHandle(forWritingTo: url)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: Data((antigravityPlanner(3, input: 30) + "\n").utf8))
+        guard case .appended(_, let events) = reader.observe(identity, cliRoot: directory.path, previous: cursor, now: now) else {
+            return XCTFail("Missing appended usage")
+        }
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events.first?.freshInputTokens, 30)
+        XCTAssertEqual(events.first?.model, "Gemini 3.6 Flash (Medium)")
+    }
+
+    func testAntigravityObserverDoesNotTreatAnExplicitPlannerModelAsASelection() throws {
+        let (url, identity) = try antigravityTail("cli")
+        let explicit = #"{"type":"PLANNER_RESPONSE","model":"claude-sonnet-5-5-low","created_at":"2026-12-02T20:01:00Z","input_tokens":900,"output_tokens":1,"cache_read_tokens":0}"#
+        try Data((explicit + "\n").utf8).write(to: url)
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        let reader = AntigravityRecentUsageReader()
+        guard case .baseline(let cursor) = reader.observe(identity, cliRoot: directory.path, previous: nil, now: now) else {
+            return XCTFail("Missing baseline")
+        }
+        let file = try FileHandle(forWritingTo: url)
+        defer { try? file.close() }
+        try file.seekToEnd()
+        try file.write(contentsOf: Data((antigravityPlanner(3, input: 30) + "\n").utf8))
+        guard case .appended(_, let events) = reader.observe(identity, cliRoot: directory.path, previous: cursor, now: now) else {
+            return XCTFail("Missing appended usage")
+        }
+        XCTAssertEqual(events.count, 1)
+        XCTAssertNil(events[0].model)
+    }
+
+    func testAntigravityTailRequiresExactIdentityAndIgnoresPartialFinalRecord() throws {
+        let (url, identity) = try antigravityTail("partial-tail")
+        let reader = AntigravityRecentUsageReader()
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        let result = reader.read(identity, cliRoot: directory.path, now: now)
+        guard case .loaded(let token, .events(let events)) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(events.count, 1)
+        XCTAssertNotNil(events.first?.observedAt)
+        XCTAssertNil(events.first?.completedAt)
+        XCTAssertEqual(reader.read(identity, cliRoot: directory.path, previousTail: token, now: now), .unchanged)
+
+        let wrongID = AntigravityTranscriptIdentity(conversationID: "other", path: identity.path)
+        XCTAssertEqual(reader.read(wrongID, cliRoot: directory.path, now: now), .unreadable)
+        XCTAssertEqual(reader.read(identity, cliRoot: directory.appendingPathComponent("other").path, now: now), .unreadable)
+
+        // Atomic replacement changes the file identity even when the path is stable.
+        try Data().write(to: url, options: .atomic)
+        let replacement = reader.read(identity, cliRoot: directory.path, previousTail: token, now: now)
+        guard case .loaded(let replacementToken, .events([])) = replacement else { return XCTFail("\(replacement)") }
+        XCTAssertNotEqual(replacementToken, token)
+    }
+
+    func testAntigravityTailFailsClosedForMixedCountersAndInvalidTimestamps() throws {
+        let reader = AntigravityRecentUsageReader()
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        let (_, mixed) = try antigravityTail("mixed-counters")
+        let mixedResult = reader.read(mixed, cliRoot: directory.path, now: now)
+        guard case .loaded(_, .incomplete) = mixedResult else { return XCTFail("\(mixedResult)") }
+
+        let (url, identity) = try antigravityTail("timestamp-edges")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 4)
+        for invalid in lines.suffix(2) {
+            try Data((lines.prefix(2).joined(separator: "\n") + "\n" + invalid + "\n").utf8).write(to: url)
+            let result = reader.read(identity, cliRoot: directory.path, now: now)
+            guard case .loaded(_, .incomplete) = result else { return XCTFail("\(result)") }
+        }
+    }
+
+    func testAntigravityTailSkipsOverlongLeadingRecord() throws {
+        let (url, identity) = try antigravityTail("cli")
+        let suffix = try Data(contentsOf: url)
+        let invalidPastRecord = #"{"type":"PLANNER_RESPONSE"}"# + "\n"
+        let oversizedInput = #"{"type":"USER_INPUT","content":""# +
+            String(repeating: "a", count: AntigravityRecentUsageReader.maxBytes) + "\"}\n"
+        try (Data((invalidPastRecord + oversizedInput).utf8) + suffix).write(to: url)
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        let result = AntigravityRecentUsageReader().read(identity, cliRoot: directory.path, now: now)
+        guard case .loaded(_, .events(let events)) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(events.count, 1)
+    }
+
+    func testAntigravityTailKeepsFirstRecordAfterBoundaryDelimiter() throws {
+        let (url, identity) = try antigravityTail("cli")
+        let invalidPlanner = #"{"type":"PLANNER_RESPONSE"}"# + "\n"
+        let padding = String(repeating: "x", count: AntigravityRecentUsageReader.maxBytes - 1 - invalidPlanner.utf8.count)
+        let data = Data(("head context\n" + invalidPlanner + padding).utf8)
+        try data.write(to: url)
+        let now = try XCTUnwrap(ClaudeRunwayLog.date("2026-12-02T20:02:00Z"))
+        let result = AntigravityRecentUsageReader().read(identity, cliRoot: directory.path, now: now)
+        guard case .loaded(_, .incomplete) = result else { return XCTFail("\(result)") }
+    }
+
     func testAntigravityPlannerModelPricesTheActualResponseAndKeepsLegacyFallback() async throws {
         let actual = #"{"type":"PLANNER_RESPONSE","model":"gemini-3.8-flash-medium","created_at":"2026-11-17T20:00:00Z","input_tokens":1000000,"cache_read_tokens":0,"output_tokens":0}"#
         let priced = try await priceThroughEngine(source: .antigravity, lines: [actual])
