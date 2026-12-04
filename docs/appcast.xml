@@ -30,14 +30,21 @@
 <h2>What&#x27;s New in 8.0</h2>
 <h3 class="hl">Highlights</h3>
 <ul class="highlights">
-<li><strong>See which Antigravity session is using your quota.</strong> Quota Meter shows 5-hour and weekly account balances and reset times for Gemini and Other. Claude and GPT models inside Antigravity use the Other pool. Turn on <strong>Enable Antigravity tracking</strong> in Settings → Usage Tracking.</li>
-<li><strong>Follow Gemini and Claude side by side.</strong> Session Runway groups active Antigravity CLI sessions by their current model and shows estimated quota burn, tokens per hour, or estimated API-equivalent cost per hour. It reads local transcripts and requires no CLI hooks.</li>
-<li><strong>Find Antigravity conversations by project.</strong> Sessions uses saved project folders and generated titles when available. Child sessions appear beneath their parent. Open Antigravity Desktop and copy a conversation ID from the session actions.</li>
+<li><strong>Antigravity Desktop and CLI, together in Agent Sessions.</strong> Find a Desktop conversation you worked on yesterday, then see which CLI session is using your plan right now.</li>
+</ul>
+<h3>Features</h3>
+<ul>
+<li><strong>Desktop and CLI history in one list.</strong> Browse and search both surfaces alongside Codex, Claude Code, and your other agents.</li>
+<li><strong>Projects, titles, and child sessions.</strong> See saved project folders, generated conversation titles, and nested child sessions where Antigravity records them.</li>
+<li><strong>Pick up your work.</strong> Resume supported CLI conversations in your terminal. For Desktop conversations, open Antigravity or copy the conversation ID from the session menu.</li>
+<li><strong>Two pools at a glance.</strong> See 5-hour and weekly account balances and reset times for <strong>Gemini</strong> and <strong>Other</strong>. Claude and GPT models used inside Antigravity draw from Other.</li>
+<li><strong>Live Session Runway for CLI.</strong> See which session is using each pool, how fast it’s going, and how it compares with your other sessions. Switch between estimated quota burn, tokens per hour, and estimated API-equivalent dollars per hour.</li>
+<li><strong>Set up in one place.</strong> Turn on <strong>Enable Antigravity tracking</strong> in <strong>Settings → Usage Tracking</strong>. Session Runway reads local transcripts and works without CLI hooks.</li>
 </ul>
 <h3>Improvements</h3>
 <ul>
-<li>Quota Meter retains the latest Antigravity balance for up to five minutes during a temporary refresh failure and labels it while retrying.</li>
-<li>Runway starts after a minute of observation and shows up to five minutes of activity. When account quota is unavailable, the quota views show token pace. Incomplete usage shows as unavailable.</li>
+<li><strong>Keep the last balance during a brief outage.</strong> Quota Meter labels its last Antigravity reading while retrying, for up to five minutes.</li>
+<li><strong>See pace when usage is available.</strong> Runway starts after one minute and uses up to five minutes of observation. Quota views use token pace when account quota is unavailable.</li>
 </ul>
 <p class="more">Full release notes: <a href="https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0">https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0</a></p>
 </div>

@@ -8,14 +8,21 @@ All notable changes to this project will be documented in this file.
 
 ### Highlights
 
-- **See which Antigravity session is using your quota.** Quota Meter shows 5-hour and weekly account balances and reset times for Gemini and Other. Claude and GPT models inside Antigravity use the Other pool. Turn on **Enable Antigravity tracking** in Settings → Usage Tracking.
-- **Follow Gemini and Claude side by side.** Session Runway groups active Antigravity CLI sessions by their current model and shows estimated quota burn, tokens per hour, or estimated API-equivalent cost per hour. It reads local transcripts and requires no CLI hooks.
-- **Find Antigravity conversations by project.** Sessions uses saved project folders and generated titles when available. Child sessions appear beneath their parent. Open Antigravity Desktop and copy a conversation ID from the session actions.
+- **Antigravity Desktop and CLI, together in Agent Sessions.** Find a Desktop conversation you worked on yesterday, then see which CLI session is using your plan right now.
+
+### Features
+
+- **Desktop and CLI history in one list.** Browse and search both surfaces alongside Codex, Claude Code, and your other agents.
+- **Projects, titles, and child sessions.** See saved project folders, generated conversation titles, and nested child sessions where Antigravity records them.
+- **Pick up your work.** Resume supported CLI conversations in your terminal. For Desktop conversations, open Antigravity or copy the conversation ID from the session menu.
+- **Two pools at a glance.** See 5-hour and weekly account balances and reset times for **Gemini** and **Other**. Claude and GPT models used inside Antigravity draw from Other.
+- **Live Session Runway for CLI.** See which session is using each pool, how fast it’s going, and how it compares with your other sessions. Switch between estimated quota burn, tokens per hour, and estimated API-equivalent dollars per hour.
+- **Set up in one place.** Turn on **Enable Antigravity tracking** in **Settings → Usage Tracking**. Session Runway reads local transcripts and works without CLI hooks.
 
 ### Improvements
 
-- Quota Meter retains the latest Antigravity balance for up to five minutes during a temporary refresh failure and labels it while retrying.
-- Runway starts after a minute of observation and shows up to five minutes of activity. When account quota is unavailable, the quota views show token pace. Incomplete usage shows as unavailable.
+- **Keep the last balance during a brief outage.** Quota Meter labels its last Antigravity reading while retrying, for up to five minutes.
+- **See pace when usage is available.** Runway starts after one minute and uses up to five minutes of observation. Quota views use token pace when account quota is unavailable.
 
 ## [7.0.2] - 2026-12-02
 
