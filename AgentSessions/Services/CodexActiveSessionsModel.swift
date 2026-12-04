@@ -470,6 +470,7 @@ final class CodexActiveSessionsModel {
     }
 
     func liveState(for presence: CodexActivePresence) -> CodexLiveState {
+        if Self.isAntigravityProcessWithoutTurnState(presence) { return .openIdle }
         let key = Self.presenceKey(for: presence)
         if let cached = latestSnapshot.liveStateByPresenceKey[key] { return cached }
         return Self.heuristicLiveStateFromLogMTime(
@@ -1473,6 +1474,7 @@ final class CodexActiveSessionsModel {
     }
 
     private func presenceForSessionIDLookup(_ lookup: SessionLookupCacheEntry) -> CodexActivePresence? {
+        if lookup.source == .antigravity, lookup.normalizedLogPath.hasSuffix(".jsonl") { return nil }
         for id in lookup.runtimeSessionIDs {
             if let p = latestSnapshot.bySessionID[Self.sessionLookupKey(source: lookup.source, sessionId: id)] {
                 return p
@@ -2230,6 +2232,11 @@ final class CodexActiveSessionsModel {
     }
 
     // Internal (not private): called by PresenceEngine.
+    nonisolated private static func isAntigravityProcessWithoutTurnState(_ presence: CodexActivePresence) -> Bool {
+        presence.source == .antigravity && presence.publisher == "agent-sessions-process"
+            && presence.sessionLogPath?.lowercased().hasSuffix(".md") != true
+    }
+
     nonisolated static func classifyLiveStates(for presences: [CodexActivePresence],
                                                 now: Date,
                                                 probeITerm: Bool,
@@ -2243,6 +2250,11 @@ final class CodexActiveSessionsModel {
         for presence in presences {
             let key = presenceKey(for: presence)
             guard key != "unknown" else { continue }
+
+            if isAntigravityProcessWithoutTurnState(presence) {
+                out[key] = .openIdle
+                continue
+            }
 
             var state: CodexLiveState?
             let probeEligible = probeITerm && canAttemptITerm2TailProbe(
@@ -2830,6 +2842,7 @@ final class CodexActiveSessionsModel {
         var sessionLogPath: String?
         var sessionLogFD: Int = Int.max       // Numeric FD of sessionLogPath (for lowest-FD selection)
         var openSessionLogPaths: [String] = []  // All JSONL files open by this PID
+        var antigravityPresenceIDs: Set<String> = []
         var termProgram: String?
         var itermSessionId: String?
     }
@@ -3156,6 +3169,7 @@ final class CodexActiveSessionsModel {
 
             case "f":
                 currentFD = String(value)
+                currentType = nil
                 currentAccess = nil
 
             case "a":
@@ -3199,7 +3213,15 @@ final class CodexActiveSessionsModel {
                 // Session log path: pick the lowest numeric FD among matching session logs.
                 // The parent session's JSONL is typically opened first (lowest FD), while
                 // subagent files get higher FDs. This makes selection deterministic.
+                if source == .antigravity, currentType == "REG", currentAccess == "u" || currentAccess == "w",
+                   let fd = currentFD, Int(fd) != nil, let root = sessionsRoots.first,
+                   let id = antigravityPresenceID(name, cliRoot: root) {
+                    info.antigravityPresenceIDs.insert(id)
+                    infos[pid] = info
+                    continue
+                }
                 if matchesSessionLogPath(name, source: source, sessionsRoots: sessionsRoots) {
+                    if source == .antigravity, name.hasSuffix(".jsonl"), currentType != "REG" { continue }
                     // A desktop backend may also read historical transcripts. Only
                     // writable descriptors identify threads it currently owns.
                     if desktopEligiblePIDs.contains(pid), currentAccess != "w", currentAccess != "u" {
@@ -3226,6 +3248,21 @@ final class CodexActiveSessionsModel {
             }
         }
 
+        if source == .antigravity {
+            infos = infos.mapValues { info in
+                var info = info
+                let paths = antigravityTranscriptPaths(info)
+                if let path = paths.first, paths.count == 1 {
+                    info.sessionLogPath = path
+                    info.sessionID = extractSessionID(fromLogPath: path, source: .antigravity)
+                } else if paths.count > 1 {
+                    info.sessionLogPath = nil
+                    info.sessionID = nil
+                }
+                return info
+            }
+        }
+
         // Keep only entries that look like a live session.
         // Some open Codex sessions have not opened a rollout JSONL yet; keep tty-only rows.
         // Headless CLI runs have no tty at all — they are admitted on the strength of the
@@ -3235,7 +3272,7 @@ final class CodexActiveSessionsModel {
                 return v.sessionLogPath != nil
             }
             let looksLive = v.tty != nil || headlessEligiblePIDs.contains(pid)
-            return looksLive && (v.sessionLogPath != nil || v.cwd != nil)
+            return looksLive && (v.sessionLogPath != nil || v.cwd != nil || !v.antigravityPresenceIDs.isEmpty)
         }
     }
 
@@ -3243,6 +3280,10 @@ final class CodexActiveSessionsModel {
                                                           source: SessionSource,
                                                           sessionsRoots: [String]) -> Bool {
         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        if source == .antigravity, ext == "jsonl" {
+            guard let root = AntigravitySessionDiscovery.transcriptRoot(for: path) else { return false }
+            return sessionsRoots.first.map(AntigravitySessionDiscovery.normalizedPath) == root
+        }
         let fileName = (path as NSString).lastPathComponent.lowercased()
         let normalizedPath = normalizePath(path)
         guard !normalizedPath.isEmpty else { return false }
@@ -3284,10 +3325,218 @@ final class CodexActiveSessionsModel {
             }
             return nil
         case .antigravity:
-            return AntigravitySessionIDHelper.artifactID(fromArtifactURL: URL(fileURLWithPath: path))
+            let url = URL(fileURLWithPath: path)
+            if AntigravitySessionDiscovery.transcriptRoot(for: path) != nil {
+                return AntigravityTranscriptParser.conversationID(for: url)
+            }
+            return AntigravitySessionIDHelper.artifactID(fromArtifactURL: url)
         default:
             return nil
         }
+    }
+
+    nonisolated private static func antigravityTranscriptPaths(_ info: LsofPIDInfo) -> [String] {
+        Set<String>(info.openSessionLogPaths.compactMap {
+            guard AntigravitySessionDiscovery.transcriptRoot(for: $0) != nil else { return nil }
+            return AntigravitySessionDiscovery.normalizedPath($0)
+        }).sorted()
+    }
+
+    /// A descriptor held by the CLI is evidence of ownership. Presence files
+    /// remain on disk after exit, so their existence alone proves nothing.
+    nonisolated private static func antigravityPresenceID(_ path: String, cliRoot: String) -> String? {
+        let presence = URL(fileURLWithPath: cliRoot).deletingLastPathComponent().appendingPathComponent("presence")
+        let file = URL(fileURLWithPath: AntigravitySessionDiscovery.normalizedPath(path))
+        let id = file.deletingPathExtension().lastPathComponent
+        guard file.pathExtension == "lock", UUID(uuidString: id) != nil,
+              file.deletingLastPathComponent().path == AntigravitySessionDiscovery.normalizedPath(presence.path) else { return nil }
+        return id
+    }
+
+    nonisolated static func antigravityProcessStartedAt(_ pid: Int) -> Date? {
+        guard let pid = Int32(exactly: pid) else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_start_tvsec > 0 else { return nil }
+        return Date(timeIntervalSince1970: Double(info.pbi_start_tvsec) + Double(info.pbi_start_tvusec) / 1_000_000)
+    }
+
+    /// Bind only a unique CLI presence file, open transcript or verified local resume target.
+    /// Keep legacy Markdown associations when there is no transcript evidence.
+    nonisolated static func bindAntigravityCLIInfos(
+        _ infos: [Int: LsofPIDInfo], commands: [PSCommandInfo], cliRoot: String?,
+        processForPID: (Int) -> AntigravityProcess? = antigravityProcessArguments,
+        isRegularFile: (URL) -> Bool = { (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true }
+    ) -> [Int: LsofPIDInfo] {
+        let commandByPID = Dictionary(commands.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        var candidates: [LsofPIDInfo] = []
+        let normalizedCLIRoot = cliRoot.map(AntigravitySessionDiscovery.normalizedPath)
+        var processInfos = infos
+        for command in commands where processInfos[command.pid] == nil {
+            processInfos[command.pid] = LsofPIDInfo(pid: command.pid, tty: command.tty)
+        }
+        for var info in processInfos.values {
+            if let command = commandByPID[info.pid] { info.tty = command.tty }
+            let isHeadless = info.tty == nil
+            let process = processForPID(info.pid)
+            if let process {
+                guard !isPathInsideAppBundle(process.executablePath),
+                      isAntigravitySessionCommand(process.arguments) else { continue }
+            } else {
+                // lsof was scoped to the current user. When kernel argv is
+                // unavailable, only keep observed TTYs from direct commands.
+                guard !isHeadless, infos[info.pid] != nil, let command = commandByPID[info.pid],
+                      isAntigravitySessionCommand(splitCommandTokens(command.command)) else { continue }
+            }
+            let invocation = process.flatMap { antigravityInvocation($0.arguments) }
+            if isHeadless, invocation == nil { continue }
+            let paths = antigravityTranscriptPaths(info).filter {
+                AntigravitySessionDiscovery.transcriptRoot(for: $0) == normalizedCLIRoot
+            }
+            if let path = info.sessionLogPath, AntigravitySessionDiscovery.transcriptRoot(for: path) != nil {
+                info.sessionLogPath = nil
+                info.sessionID = nil
+            }
+            if !info.antigravityPresenceIDs.isEmpty {
+                // A TTY can switch conversations after launch. Its current
+                // presence descriptor takes precedence over the resume flag.
+                info.sessionLogPath = nil
+                info.sessionID = nil
+                if info.antigravityPresenceIDs.count == 1, let id = info.antigravityPresenceIDs.first,
+                   let cliRoot, let path = antigravityResumeTranscript(id, cliRoot: cliRoot, isRegularFile: isRegularFile),
+                   paths.isEmpty || paths.contains(path) {
+                    info.sessionLogPath = path
+                    info.sessionID = id
+                }
+            } else if paths.count == 1 {
+                info.sessionLogPath = paths[0]
+                info.sessionID = extractSessionID(fromLogPath: paths[0], source: .antigravity)
+            } else if let cliRoot, let id = invocation?.conversationID,
+                      let path = antigravityResumeTranscript(id, cliRoot: cliRoot, isRegularFile: isRegularFile),
+                      paths.isEmpty || paths.contains(path) {
+                info.sessionLogPath = path
+                info.sessionID = id
+            } else if paths.count > 1 {
+                info.sessionLogPath = nil
+                info.sessionID = nil
+            }
+            if !isHeadless || (info.sessionLogPath.flatMap(AntigravitySessionDiscovery.transcriptRoot) != nil && info.sessionID != nil) {
+                candidates.append(info)
+            }
+        }
+
+        var assignedLogPaths: Set<String> = []
+        var result: [Int: LsofPIDInfo] = [:]
+        for info in candidates.sorted(by: {
+            if ($0.tty != nil) != ($1.tty != nil) { return $0.tty != nil }
+            return $0.pid < $1.pid
+        }) {
+            if let path = info.sessionLogPath,
+               !assignedLogPaths.insert(AntigravitySessionDiscovery.normalizedPath(path)).inserted { continue }
+            result[info.pid] = info
+        }
+        return result
+    }
+
+    struct AntigravityProcess {
+        let executablePath: String
+        let arguments: [String]
+    }
+
+    private struct AntigravityInvocation {
+        var conversationID: String?
+    }
+
+    /// The kernel supplies argument boundaries. The display string from ps loses
+    /// them, so prompt text can look like a real --conversation flag there.
+    nonisolated private static func antigravityProcessArguments(_ pid: Int) -> AntigravityProcess? {
+        guard let processID = Int32(exactly: pid) else { return nil }
+        var mib = [CTL_KERN, KERN_PROCARGS2, processID]
+        var length = 0
+        guard sysctl(&mib, 3, nil, &length, nil, 0) == 0,
+              length > MemoryLayout<Int32>.size, length <= 1024 * 1024 else { return nil }
+        var data = Data(count: length)
+        guard data.withUnsafeMutableBytes({ sysctl(&mib, 3, $0.baseAddress, &length, nil, 0) }) == 0,
+              length > MemoryLayout<Int32>.size, length <= data.count else { return nil }
+        return data.withUnsafeBytes { bytes in
+            let count = Int(bytes.loadUnaligned(as: Int32.self))
+            guard (1...8192).contains(count) else { return nil }
+            var start = MemoryLayout<Int32>.size
+            guard let endOfExecutable = bytes[start..<length].firstIndex(of: 0),
+                  let executable = String(bytes: bytes[start..<endOfExecutable], encoding: .utf8),
+                  executable.hasPrefix("/") else { return nil }
+            start = endOfExecutable + 1
+            while start < length, bytes[start] == 0 { start += 1 }
+
+            var result: [String] = []
+            for _ in 0..<count {
+                guard start < length, let end = bytes[start..<length].firstIndex(of: 0),
+                      let argument = String(bytes: bytes[start..<end], encoding: .utf8) else { return nil }
+                result.append(argument)
+                start = end + 1
+            }
+            return AntigravityProcess(executablePath: executable, arguments: result)
+        }
+    }
+
+    nonisolated private static func isAntigravitySessionCommand(_ argv: [String]) -> Bool {
+        guard let executable = argv.first, ["agy", "antigravity"].contains(commandBasename(executable)),
+              !isPathInsideAppBundle(executable) else { return false }
+        guard argv.count > 1 else { return true }
+        let first = argv[1].split(separator: "=", maxSplits: 1).first
+        guard let first, first.hasPrefix("-") else { return false }
+        return !["--help", "-h", "--version", "-v"].contains(first)
+    }
+
+    nonisolated private static func antigravityInvocation(_ argv: [String]) -> AntigravityInvocation? {
+        let valueOptions: Set<String> = [
+            "--add-dir", "--agent", "--effort", "--input-format", "--json-schema", "--log-file",
+            "--mode", "--model", "--output-format", "--project", "--settings", "--print-timeout",
+            "--print", "--prompt", "-p"
+        ]
+        let switches: Set<String> = ["--disable-slash-commands", "--sandbox",
+                                     "--dangerously-skip-permissions", "--new-project", "--remote-control"]
+        var index = 1
+        var invocation = AntigravityInvocation()
+        while index < argv.count {
+            let option = argv[index].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            index += 1
+            guard let flag = option.first.map(String.init) else { return nil }
+            if switches.contains(flag) { continue }
+            // Unknown options, subcommands and nonlocal/conflicting selectors
+            // cannot prove an explicit local resume.
+            guard flag == "--conversation" || valueOptions.contains(flag) else { return nil }
+            let value: String
+            if option.count == 2 {
+                value = String(option[1])
+            } else {
+                guard index < argv.count else { return nil }
+                value = argv[index]
+                index += 1
+            }
+            if flag == "--conversation" {
+                guard invocation.conversationID == nil else { return nil }
+                invocation.conversationID = value
+            }
+        }
+        return invocation
+    }
+
+    nonisolated private static func antigravityResumeTranscript(
+        _ id: String, cliRoot: String, isRegularFile: (URL) -> Bool
+    ) -> String? {
+        guard !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+            || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        let root = AntigravitySessionDiscovery.normalizedPath(cliRoot)
+        let url = URL(fileURLWithPath: root, isDirectory: true)
+            .appendingPathComponent(id, isDirectory: true)
+            .appendingPathComponent(".system_generated/logs/transcript.jsonl")
+        let path = AntigravitySessionDiscovery.normalizedPath(url.path)
+        // The file must still resolve inside the CLI root with the requested ID.
+        guard AntigravitySessionDiscovery.transcriptRoot(for: path) == root,
+              AntigravityTranscriptParser.conversationID(for: URL(fileURLWithPath: path)) == id,
+              isRegularFile(url) else { return nil }
+        return path
     }
 
     /// Scan the Claude project directory for JSONL session files, sorted newest-first.
@@ -3477,10 +3726,11 @@ final class CodexActiveSessionsModel {
         var openCode: Set<Int> = []
         var headlessOpenCode: Set<Int> = []
         var antigravity: Set<Int> = []
+        var headlessAntigravity: Set<Int> = []
     }
 
     /// Resolve each command once for a presence poll. GUI backends still have
-    /// their own discovery paths, and Antigravity still requires a terminal.
+    /// their own discovery paths.
     nonisolated static func agentProcessMatches(from infos: [PSCommandInfo]) -> AgentProcessMatches {
         var matches = AgentProcessMatches()
         for info in infos {
@@ -3499,6 +3749,7 @@ final class CodexActiveSessionsModel {
                     if !hasTTY { matches.headlessOpenCode.insert(info.pid) }
                 case "agy", "antigravity":
                     if hasTTY { matches.antigravity.insert(info.pid) }
+                    else { matches.headlessAntigravity.insert(info.pid) }
                 default:
                     break
                 }

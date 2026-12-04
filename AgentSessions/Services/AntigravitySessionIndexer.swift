@@ -152,18 +152,14 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
 		        Task.detached(priority: prio) { [weak self, token, executionProfile] in
 		            guard let self else { return }
 
-	            let discoverSnapshot: () -> AntigravitySessionDiscovery.DiscoverySnapshot = {
-	                if let override = self.discoverSnapshotOverride {
-	                    return override()
-	                }
-	                return scanDiscovery.discoverSnapshot()
-	            }
-	            let discoverFiles: () -> [URL] = { discoverSnapshot().files }
+                let snapshot = self.discoverSnapshotOverride?() ?? scanDiscovery.discoverSnapshot()
+                let metadata = await scanDiscovery.sessionMetadata(for: snapshot)
+                guard self.refreshToken == token, !Task.isCancelled else { return }
 
-	            let config = SessionIndexingEngine.ScanConfig(
-		                source: .antigravity,
-		                discoverFiles: {
-		                    let files = discoverFiles()
+                let config = SessionIndexingEngine.ScanConfig(
+                    source: .antigravity,
+                    discoverFiles: {
+                        let files = snapshot.files
 	                    LaunchProfiler.log("Antigravity.refresh: file enumeration done (files=\(files.count))")
 	                    return files
 	                },
@@ -208,9 +204,6 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
             var hydratedReconciled: [Session]? = nil
             var hydratedDeletionError: Error? = nil
             if case .hydrated = result.kind {
-                let snapshot = discoverSnapshot()
-                guard self.refreshToken == token else { return }
-                if Task.isCancelled { return }
                 let shouldContinue: () -> Bool = {
                     if self.refreshToken != token { return false }
                     if Task.isCancelled { return false }
@@ -237,25 +230,29 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
                 }
                 guard self.refreshToken == token else { return }
                 if Task.isCancelled { return }
+                let enriched = Self.enrichDiscoveredSessions(reconciliation.sessions, metadata: metadata,
+                                                             previous: result.sessions, parseFallback: config.parseLightweight)
                 let withArchives: [Session] = {
                     if let override = self.archiveMergeOverride {
-                        return override(reconciliation.sessions)
+                        return override(enriched.sessions)
                     }
-                    return SessionArchiveManager.shared.mergePinnedArchiveFallbacks(into: reconciliation.sessions, source: .antigravity)
+                    return SessionArchiveManager.shared.mergePinnedArchiveFallbacks(into: enriched.sessions, source: .antigravity)
                 }()
-                guard self.refreshToken == token else { return }
-                if Task.isCancelled { return }
-                if !reconciliation.confirmedMissingPaths.isEmpty {
-                    do {
+                guard self.refreshToken == token, !Task.isCancelled else { return }
+                // Persist the selected path before removing an old winner so the
+                // same conversation's index and user annotations retain its ID.
+                do {
+                    try await self.persistMetadata(enriched.changed, while: shouldContinue)
+                    if shouldContinue(), !reconciliation.confirmedMissingPaths.isEmpty {
                         if let deleteOverride = self.deletePersistedPathsOverride {
                             try await deleteOverride(reconciliation.confirmedMissingPaths)
                         } else {
                             let db = try IndexDB()
                             _ = try await db.deleteSessionsForPaths(source: SessionSource.antigravity.rawValue, paths: reconciliation.confirmedMissingPaths)
                         }
-                    } catch {
-                        hydratedDeletionError = error
                     }
+                } catch {
+                    hydratedDeletionError = error
                 }
                 if needsRepair {
                     // A failed or cancelled repair leaves the generation unchanged.
@@ -264,7 +261,9 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
                     // correct for this launch either way.
                     var repairDB: IndexDB? = nil
                     _ = await Self.persistParserRepair(
-                        reparsed: reconciliation.reparsed,
+                        reparsed: reconciliation.reparsed.map { parsed in
+                            enriched.byID[parsed.id] ?? parsed
+                        },
                         completed: reconciliation.completed,
                         defaults: repairDefaults,
                         shouldContinue: shouldContinue,
@@ -283,7 +282,19 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
                 hydratedReconciled = withArchives
             }
 
-            let sessionsForPreview = hydratedReconciled ?? result.sessions
+            let sessionsForPreview: [Session]
+            if let hydratedReconciled {
+                sessionsForPreview = hydratedReconciled
+            } else {
+                let enriched = Self.enrichDiscoveredSessions(result.sessions, metadata: metadata,
+                                                             previous: [], parseFallback: config.parseLightweight)
+                do {
+                    try await self.persistMetadata(enriched.changed) { self.refreshToken == token && !Task.isCancelled }
+                } catch {
+                    hydratedDeletionError = error
+                }
+                sessionsForPreview = enriched.sessions
+            }
             var previewTimes: [String: Date] = [:]
             previewTimes.reserveCapacity(sessionsForPreview.count)
             for s in sessionsForPreview {
@@ -303,7 +314,7 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
 	                case .hydrated:
                     guard let reconciled = hydratedReconciledSnapshot else { return }
                     LaunchProfiler.log("Antigravity.refresh: DB hydrate hit (sessions=\(reconciled.count))")
-                    self.allSessions = reconciled
+                    self.publishRefreshedSessions(reconciled)
                     self.isIndexing = false
 	                    self.filesProcessed = reconciled.count
 		                    self.totalFiles = reconciled.count
@@ -323,7 +334,10 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
 
 		                LaunchProfiler.log("Antigravity.refresh: sessions merged (total=\(result.sessions.count))")
 		                self.previewMTimeByID = previewTimesByID
-		                self.allSessions = result.sessions
+		                self.publishRefreshedSessions(sessionsForPreview)
+                            if hydratedDeletionErrorSnapshot != nil {
+                                self.indexingError = "Session metadata did not persist; showing scanned rows."
+                            }
 		                self.isIndexing = false
 	                if FeatureFlags.throttleIndexingUIUpdates {
                     self.filesProcessed = self.totalFiles
@@ -336,7 +350,7 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
                 #endif
 
                 // Background transcript cache generation for accurate search (bounded batch).
-                let mergedWithArchives = result.sessions
+                let mergedWithArchives = sessionsForPreview
                 let delta: [Session] = {
                     var out: [Session] = []
                     out.reserveCapacity(mergedWithArchives.count)
@@ -383,17 +397,17 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
     }
 
     internal static func normalizedSessionPath(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardized.path
+        AntigravitySessionDiscovery.normalizedPath(path)
     }
 
     internal static func normalizedSessionPath(for url: URL) -> String {
-        URL(fileURLWithPath: url.path).standardized.path
+        normalizedSessionPath(url.path)
     }
 
     /// Bump when `AntigravityTranscriptParser` changes what it stores in a session
     /// row. Hydrated rows are otherwise skipped while mtime and size are unchanged,
     /// so a parser fix would never reach them.
-    static let parserGeneration = 2
+    static let parserGeneration = 4
     static let parserGenerationDefaultsKey = "AntigravityIndexParserGeneration"
 
     internal struct HydratedReconciliation {
@@ -478,7 +492,14 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
                 continue
             }
             if discoveredByPath[key] == nil {
-                confirmedMissing.append(key)
+                if snapshot.shadowedPaths.contains(key), isParserRepairTarget(path: key) {
+                    // If the selected copy fails decoding, keep the readable
+                    // previous copy instead of losing the conversation.
+                    placeholders.append(s)
+                } else {
+                    // The index removes rows by their persisted spelling.
+                    confirmedMissing.append(s.filePath)
+                }
                 continue
             }
             placeholderIndexByPath[key] = placeholders.count
@@ -532,6 +553,161 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
                                       confirmedMissingPaths: confirmedMissing.sorted(),
                                       reparsed: reparsed,
                                       completed: completed)
+    }
+
+    struct EnrichedSessions {
+        let sessions: [Session]
+        let changed: [Session]
+        let byID: [String: Session]
+    }
+
+    static func enrichDiscoveredSessions(
+        _ sessions: [Session],
+        metadata: [String: AntigravitySessionDiscovery.SessionMetadata],
+        previous: [Session],
+        parseFallback: (URL) -> Session?
+    ) -> EnrichedSessions {
+        let oldByID = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var selected: [String: Session] = [:]
+        var changed: [Session] = []
+        for session in sessions {
+            let path = normalizedSessionPath(session.filePath)
+            guard let entry = metadata[path] else { continue }
+            let old = oldByID[session.id]
+            let samePath = old.map { normalizedSessionPath($0.filePath) == path } ?? false
+            let hasStoredTitle = session.hasAntigravitySummaryTitle
+            let hasStoredWorkspace = AntigravityConversationSummary.providesWorkspace(session)
+            var parsed = session
+            if let summary = entry.summary,
+               (hasStoredTitle && summary.title == nil || hasStoredWorkspace && summary.workingDirectory == nil) {
+                guard let fallback = parseFallback(URL(fileURLWithPath: session.filePath)) else {
+                    selected[session.id] = session
+                    continue
+                }
+                parsed = fallback
+            }
+            let summary = entry.summary
+            let preservedSummary = summary == nil && samePath ? old : nil
+            let parent = summary == nil ? (preservedSummary ?? parsed).parentSessionID : summary?.parentID
+            let agent = parent == nil ? nil :
+                (summary == nil ? (preservedSummary ?? parsed).subagentType : summary?.agentName)
+            let provenance = summary.map { AntigravityConversationSummary.provenance(for: $0) }
+                ?? preservedSummary?.originSource ?? parsed.originSource
+            let record = copy(
+                parsed,
+                carrying: old,
+                cwd: summary?.workingDirectory ?? preservedSummary?.lightweightCwd ?? parsed.lightweightCwd,
+                title: summary?.title ?? preservedSummary?.lightweightTitle ?? parsed.lightweightTitle,
+                parent: parent,
+                agent: agent,
+                originSource: provenance,
+                surface: entry.surface
+            )
+            selected[session.id] = record
+            if !samePath || old?.surface != record.surface || old?.lightweightTitle != record.lightweightTitle
+                || old?.lightweightCwd != record.lightweightCwd || old?.parentSessionID != record.parentSessionID
+                || old?.subagentType != record.subagentType || old?.originSource != record.originSource
+                || old?.model != record.model {
+                changed.append(record)
+            }
+        }
+
+        let enriched = sessions.compactMap { session -> Session? in
+            guard let winner = selected[session.id] else { return session }
+            return normalizedSessionPath(session.filePath) == normalizedSessionPath(winner.filePath) ? winner : nil
+        }
+        return EnrichedSessions(sessions: enriched, changed: changed, byID: selected)
+    }
+
+    private func persistMetadata(_ sessions: [Session], while shouldContinue: () -> Bool) async throws {
+        guard !sessions.isEmpty else { return }
+        var writer: IndexDB?
+        for session in sessions {
+            guard shouldContinue() else { throw CancellationError() }
+            let row = SessionIndexer.sessionMetaRow(from: session)
+            if let override = persistSessionMetaOverride {
+                try await override(row)
+            } else {
+                let db = try writer ?? IndexDB()
+                writer = db
+                try await db.upsertSessionMetaCore(row)
+            }
+        }
+    }
+
+    static func mergingParsedTranscript(_ parsed: Session, into current: Session) -> Session? {
+        guard normalizedSessionPath(parsed.filePath) == normalizedSessionPath(current.filePath) else { return nil }
+        return copy(
+            parsed,
+            carrying: current,
+            cwd: current.lightweightCwd ?? parsed.lightweightCwd,
+            title: current.hasAntigravitySummaryTitle
+                ? current.lightweightTitle : parsed.lightweightTitle ?? current.lightweightTitle,
+            parent: current.parentSessionID,
+            agent: current.subagentType,
+            originSource: current.originSource,
+            surface: current.surface
+        )
+    }
+
+    private static func copy(
+        _ parsed: Session, carrying previous: Session?, cwd: String?, title: String?,
+        parent: String?, agent: String?, originSource: String?, surface: SessionSurface?
+    ) -> Session {
+        let samePath = previous.flatMap {
+            normalizedSessionPath($0.filePath) == normalizedSessionPath(parsed.filePath) ? $0 : nil
+        }
+        let repoName = (cwd == samePath?.lightweightCwd ? samePath?.lightweightRepoName : nil)
+            ?? (cwd == parsed.lightweightCwd ? parsed.lightweightRepoName : nil)
+        // A fresh JSONL parse can clear the model when the latest response does not identify it.
+        let model = parsed.filePath.lowercased().hasSuffix(".jsonl") ? parsed.model : parsed.model ?? samePath?.model
+        var session = Session(
+            id: parsed.id,
+            source: parsed.source,
+            startTime: parsed.startTime ?? samePath?.startTime,
+            endTime: parsed.endTime ?? samePath?.endTime,
+            model: model,
+            filePath: parsed.filePath,
+            fileSizeBytes: parsed.fileSizeBytes ?? samePath?.fileSizeBytes,
+            eventCount: parsed.eventCount,
+            events: parsed.events,
+            cwd: cwd,
+            repoName: repoName,
+            lightweightTitle: title,
+            lightweightCommands: parsed.lightweightCommands ?? samePath?.lightweightCommands,
+            isHousekeeping: parsed.isHousekeeping,
+            parentSessionID: parent,
+            subagentType: agent,
+            customTitle: previous?.customTitle ?? parsed.customTitle,
+            originator: parsed.originator,
+            originSource: originSource,
+            surface: surface,
+            reasoningEffort: parsed.reasoningEffort,
+            deletedAt: parsed.deletedAt
+        )
+        session.isFavorite = previous?.isFavorite ?? parsed.isFavorite
+        session.sourceFileStat = parsed.sourceFileStat
+        session.sourceSearchHasOmissions = parsed.sourceSearchHasOmissions
+        return session
+    }
+
+    @MainActor
+    private func publishRefreshedSessions(_ refreshed: [Session]) {
+        let previous = Dictionary(allSessions.map { ($0.id, $0) }, uniquingKeysWith: { old, _ in old })
+        allSessions = refreshed.map { current in
+            guard let prior = previous[current.id] else { return current }
+            var merged = current
+            merged.isFavorite = prior.isFavorite
+            guard Self.normalizedSessionPath(prior.filePath) == Self.normalizedSessionPath(current.filePath) else {
+                transcriptCache.remove(current.id)
+                unreadableSessionIDs.remove(current.id)
+                reloadLock.lock()
+                lastFullReloadFileStatsBySessionID.removeValue(forKey: current.id)
+                reloadLock.unlock()
+                return merged
+            }
+            return merged
+        }
     }
 
     func applySearch() {
@@ -645,29 +821,17 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
                 }
 
                 if let full, let idx = self.allSessions.firstIndex(where: { $0.id == id }) {
-                    let current = self.allSessions[idx]
-                    let merged = Session(
-                        id: full.id,
-                        source: full.source,
-                        startTime: full.startTime ?? current.startTime,
-                        endTime: full.endTime ?? current.endTime,
-                        model: full.model ?? current.model,
-                        filePath: full.filePath,
-                        fileSizeBytes: full.fileSizeBytes ?? current.fileSizeBytes,
-                        eventCount: max(current.eventCount, full.nonMetaCount),
-                        events: full.events,
-                        cwd: current.lightweightCwd ?? full.cwd,
-                        repoName: current.repoName,
-                        lightweightTitle: current.lightweightTitle ?? full.lightweightTitle,
-                        lightweightCommands: current.lightweightCommands
-                    )
+                    guard let merged = Self.mergingParsedTranscript(full, into: self.allSessions[idx]) else { return }
                     self.allSessions[idx] = merged
                     self.unreadableSessionIDs.remove(id)
                     if let rv = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
                        let m = rv.contentModificationDate {
                         self.previewMTimeByID[id] = m
                     }
-                } else if full == nil {
+                } else if full == nil,
+                          self.allSessions.contains(where: {
+                              $0.id == id && Self.normalizedSessionPath($0.filePath) == Self.normalizedSessionPath(for: url)
+                          }) {
                     self.unreadableSessionIDs.insert(id)
                 }
             }
@@ -694,23 +858,31 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
 
     func refreshPreview(id: String) {
         guard let existing = allSessions.first(where: { $0.id == id }) else { return }
-	        let url = URL(fileURLWithPath: existing.filePath)
-	        let bgQueue = FeatureFlags.backgroundIngestQueue
-	        bgQueue.async {
-	            if let light = AntigravitySessionParser.parseFile(at: url, forcedID: id) {
-	                Task { @MainActor [weak self] in
-	                    guard let self else { return }
-	                    if let idx = self.allSessions.firstIndex(where: { $0.id == id }) {
-	                        self.allSessions[idx] = light
-	                        if let rv = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
-	                           let m = rv.contentModificationDate {
-	                            self.previewMTimeByID[id] = m
-	                        }
-	                    }
-	                }
-	            }
-	        }
-	    }
+        let url = URL(fileURLWithPath: existing.filePath)
+        let previewOnly = existing.events.isEmpty
+        FeatureFlags.backgroundIngestQueue.async {
+            // Use the timestamp observed before parsing. An append during the
+            // read must still leave the preview eligible for another refresh.
+            let modifiedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let parsed = previewOnly ? AntigravitySessionParser.parseFile(at: url, forcedID: id)
+                : AntigravitySessionParser.parseFileFull(at: url, forcedID: id)
+            guard let parsed else { return }
+            Task { @MainActor [weak self] in
+                self?.publishPreview(parsed, observedModification: modifiedAt)
+            }
+        }
+    }
+
+    @MainActor
+    private func publishPreview(_ parsed: Session, observedModification: Date?) {
+        guard let index = allSessions.firstIndex(where: { $0.id == parsed.id }),
+              let merged = Self.mergingParsedTranscript(parsed, into: allSessions[index]) else { return }
+        // A lightweight preview already in flight must not replace a transcript
+        // loaded after the preview began.
+        if merged.events.isEmpty, !allSessions[index].events.isEmpty { return }
+        allSessions[index] = merged
+        if let observedModification { previewMTimeByID[parsed.id] = observedModification }
+    }
 
     // Parse all lightweight sessions (for Analytics or full-index use cases)
     func parseAllSessionsFull(progress: @escaping (Int, Int) -> Void) async {
@@ -736,24 +908,25 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
 
             // Parse on background thread
             let fullSession = await Task.detached(priority: .userInitiated) {
-                return AntigravitySessionParser.parseFileFull(at: url)
+                return AntigravitySessionParser.parseFileFull(at: url, forcedID: session.id)
             }.value
 
             // Update allSessions on main thread
             if let fullSession = fullSession {
                 await MainActor.run {
-                    if let idx = self.allSessions.firstIndex(where: { $0.id == session.id }) {
-                        self.allSessions[idx] = fullSession
+                    if let idx = self.allSessions.firstIndex(where: { $0.id == session.id }),
+                       let merged = Self.mergingParsedTranscript(fullSession, into: self.allSessions[idx]) {
+                        self.allSessions[idx] = merged
                         self.unreadableSessionIDs.remove(session.id)
 
                         // Update transcript cache
                         let filters: TranscriptFilters = .current(showTimestamps: false, showMeta: false)
                         let transcript = SessionTranscriptBuilder.buildPlainTerminalTranscript(
-                            session: fullSession,
+                            session: merged,
                             filters: filters,
                             mode: .normal
                         )
-                        self.transcriptCache.set(fullSession.id, transcript: transcript)
+                        self.transcriptCache.set(merged.id, transcript: transcript)
                     }
                 }
             }
@@ -766,13 +939,12 @@ final class AntigravitySessionIndexer: ObservableObject, @unchecked Sendable {
 
     // Update an existing session after full parse (used by SearchCoordinator)
     func updateSession(_ updated: Session) {
-        if let idx = allSessions.firstIndex(where: { $0.id == updated.id }) {
-            allSessions[idx] = updated
-        }
-        // Optionally update cache immediately
+        guard let idx = allSessions.firstIndex(where: { $0.id == updated.id }),
+              let merged = Self.mergingParsedTranscript(updated, into: allSessions[idx]) else { return }
+        allSessions[idx] = merged
         let filters: TranscriptFilters = .current(showTimestamps: false, showMeta: false)
-        let transcript = SessionTranscriptBuilder.buildPlainTerminalTranscript(session: updated, filters: filters, mode: .normal)
-        transcriptCache.set(updated.id, transcript: transcript)
+        let transcript = SessionTranscriptBuilder.buildPlainTerminalTranscript(session: merged, filters: filters, mode: .normal)
+        transcriptCache.set(merged.id, transcript: transcript)
     }
 
 }

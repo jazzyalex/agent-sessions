@@ -110,6 +110,7 @@ enum WhatsNewCatalog {
     private static let githubSponsorsURL = URL(string: "https://github.com/sponsors/jazzyalex")
 
     private static let teasers: [String: LocalizedStringResource] = [
+        "8.0": "Track Antigravity quota and find your conversations by project.",
         "7.0": "Search every local session with verified coverage, keep large transcripts smoother, and compare agent economics.",
         "4.3": "A calmer first run, and a What's New you open on your own terms.",
         "4.7": "Kimi Code joins the lineup, and the Quota Meter now sees Claude's cloud sessions.",
@@ -131,6 +132,20 @@ enum WhatsNewCatalog {
     ]
 
     private static let bundled: [String: [WhatsNewItem]] = [
+        "8.0": [
+            WhatsNewItem(
+                kind: .highlight,
+                iconSystemName: "gauge.with.dots.needle.67percent",
+                title: "See Antigravity quota in action",
+                body: "See 5-hour and weekly balances for Gemini and Other. Session Runway shows estimated burn for active Antigravity CLI sessions. Turn on Antigravity tracking in Settings."
+            ),
+            WhatsNewItem(
+                kind: .highlight,
+                iconSystemName: "folder",
+                title: "Find Antigravity conversations by project",
+                body: "Browse saved project folders and generated conversation titles. Child sessions appear under their parent when Antigravity records the relationship."
+            )
+        ],
         "7.0": [
             WhatsNewItem(
                 kind: .highlight,

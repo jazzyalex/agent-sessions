@@ -372,7 +372,7 @@ enum SessionRowsBuilder {
             guard session.source == .codex else { return [] }
             return [.standard(label: "vsc", accessibilityLabel: "VS Code")]
         case .cli:
-            guard supportsAgentSurfacePills(session) else { return [] }
+            guard supportsAgentSurfacePills(session) || session.source == .antigravity else { return [] }
             return [.standard(label: "cli", accessibilityLabel: "CLI")]
         case .acp:
             // ACP is a Cursor persistence surface, not a resumable CLI mode.
@@ -650,6 +650,9 @@ enum SessionRowsBuilder {
         // An unidentified OpenCode process can be a server, a Home screen, or
         // another client. It must not count as a named running conversation.
         if presence.source == .opencode { return true }
+        if presence.source == .antigravity, kind == "interactive",
+           presence.publisher == "agent-sessions-process",
+           CodexActiveSessionsModel.normalizedTTY(presence.tty) != nil { return false }
 
         let hasRevealURL = presence.revealURL != nil
         let hasITermGuid = CodexActiveSessionsModel.itermSessionGuid(from: presence.terminal?.itermSessionId)?.isEmpty == false

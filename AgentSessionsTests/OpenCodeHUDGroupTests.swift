@@ -15,7 +15,8 @@ final class OpenCodeHUDGroupTests: XCTestCase {
     private func row(_ id: String,
                      source: SessionSource = .opencode,
                      state: HUDLiveState = .idle,
-                     idleReason: HUDIdleReason? = nil) -> HUDRow {
+                     idleReason: HUDIdleReason? = nil,
+                     antigravityModel: String? = nil, lastActivityAt: Date? = Date()) -> HUDRow {
         let agentType: HUDAgentType = {
             switch source {
             case .opencode: return .opencode
@@ -37,7 +38,9 @@ final class OpenCodeHUDGroupTests: XCTestCase {
             revealURL: nil,
             tty: nil,
             termProgram: nil,
-            idleReason: idleReason
+            lastActivityAt: source == .antigravity ? lastActivityAt : nil,
+            idleReason: idleReason,
+            antigravityModelFamily: antigravityModel.flatMap(AntigravityQuotaSnapshot.ModelFamily.init(model:))
         )
     }
 
@@ -136,12 +139,12 @@ final class OpenCodeHUDGroupTests: XCTestCase {
 
     // MARK: - Mounted panel
 
-    /// Mounts the real panel and returns its fitted height. Usage tracking is
-    /// forced off for Codex and Claude, so the only content is the OpenCode group
-    /// or the panel's 30 pt empty row.
+    /// Mounts the real panel and returns its fitted height with quota providers
+    /// disabled, leaving the OpenCode group or the panel's 30 pt empty row.
     private func panelHeight(rows: [HUDRow], detectionEnabled: Bool = true, openCodeEnabled: Bool) -> CGFloat {
         let defaults = UserDefaults.standard
-        let keys = [PreferencesKey.codexUsageEnabled, PreferencesKey.claudeUsageEnabled, PreferencesKey.Agents.openCodeEnabled]
+        let keys = [PreferencesKey.codexUsageEnabled, PreferencesKey.claudeUsageEnabled,
+                    PreferencesKey.antigravityUsageEnabled, PreferencesKey.Agents.openCodeEnabled]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer {
             for (key, value) in zip(keys, saved) {
@@ -150,6 +153,7 @@ final class OpenCodeHUDGroupTests: XCTestCase {
         }
         defaults.set(false, forKey: PreferencesKey.codexUsageEnabled)
         defaults.set(false, forKey: PreferencesKey.claudeUsageEnabled)
+        defaults.set(false, forKey: PreferencesKey.antigravityUsageEnabled)
         defaults.set(openCodeEnabled, forKey: PreferencesKey.Agents.openCodeEnabled)
         let host = NSHostingView(rootView: HUDLimitsRowsPanelTestHost.view(activeRows: rows, detectionEnabled: detectionEnabled)
             .frame(width: 380))
@@ -469,6 +473,129 @@ final class OpenCodeHUDGroupTests: XCTestCase {
             lookupIndexes: indexes,
             showProbePresences: showProbes
         ).rows.filter { $0.source == .opencode }
+    }
+
+    func testAntigravityHUDShowsUnboundTTYAndJoinsOnlySelectedTranscript() throws {
+        let now = Date()
+        let cwd = "/test/same-workspace"
+        let path = "/test/cli/brain/same-id/.system_generated/logs/transcript.jsonl"
+        let desktopPath = "/test/desktop/brain/same-id/.system_generated/logs/transcript.jsonl"
+        func session(at path: String, model: String = "gemini-4-hydrogen-low") -> Session {
+            Session(id: "same-id", source: .antigravity, startTime: now, endTime: now,
+                    model: model, filePath: path, eventCount: 0, events: [], cwd: cwd,
+                    repoName: nil, lightweightTitle: nil, customTitle: "Exact title")
+        }
+        let cli = session(at: path)
+        let desktop = session(at: desktopPath)
+        XCTAssertNotEqual(SessionListFingerprint([cli]), SessionListFingerprint([desktop]))
+        XCTAssertNotEqual(SessionListFingerprint([cli]),
+                          SessionListFingerprint([session(at: path, model: "claude-sonnet-5-5-low")]))
+
+        var bound = presence(logPath: path, sessionId: cli.id, workspace: cwd, tty: "ttys001",
+                             pid: 123, kind: "interactive")
+        bound.source = .antigravity
+        bound.publisher = "agent-sessions-process"
+        var unbound = presence(workspace: cwd, tty: "ttys002", pid: 124, kind: "interactive")
+        unbound.source = .antigravity
+        unbound.publisher = "agent-sessions-process"
+
+        func rows(selected: Session) -> [HUDRow] {
+            let indexes = AgentCockpitHUDView.buildSessionLookupIndexes(
+                codexSessions: [], claudeSessions: [], antigravitySessions: [selected])
+            return AgentCockpitHUDView.makeRowsSnapshot(
+                codexSessions: [], claudeSessions: [], opencodeSessions: [], presences: [bound, unbound],
+                activeSubagentCounts: [:], activeCodex: CodexActiveSessionsModel(), isCompact: true,
+                lookupIndexes: indexes).rows
+        }
+
+        let live = rows(selected: cli)
+        XCTAssertEqual(live.count, 2)
+        let exact = try XCTUnwrap(live.first { $0.logPath == path })
+        XCTAssertEqual(exact.displayName, "Exact title")
+        XCTAssertEqual(exact.navigationConfidence, .exact)
+        XCTAssertEqual(live.first { $0.logPath == nil }?.navigationConfidence, HUDNavigationConfidence.none)
+        let shadowed = try XCTUnwrap(rows(selected: desktop).first { $0.logPath == path })
+        XCTAssertNil(shadowed.resolvedSessionID)
+        XCTAssertEqual(shadowed.navigationConfidence, .none)
+
+        XCTAssertEqual(exact.antigravityModelFamily, .gemini)
+        XCTAssertEqual(AntigravityHUDSessions(rows: live, groups: [], isVisible: true).observedTranscripts,
+                       [AntigravityTranscriptIdentity(conversationID: cli.id, path: path)])
+        XCTAssertNil(AntigravityHUDSessions.observedTranscript(for: shadowed))
+        XCTAssertNil(live.first { $0.logPath == nil }?.antigravityModelFamily)
+        XCTAssertNil(shadowed.antigravityModelFamily)
+        let identity = try XCTUnwrap(AntigravityHUDSessions.observedTranscript(for: exact))
+        XCTAssertEqual(AntigravityHUDSessions.paceValue(for: exact, values: [:]), .measuring)
+        XCTAssertEqual(AntigravityHUDSessions.paceValue(for: exact, values: [identity: .unavailable]), .unavailable)
+
+        let active = CodexActiveSessionsModel()
+        var snapshot = PresenceSnapshot.empty
+        snapshot.presences = [bound]
+        snapshot.membershipVersion = 1
+        snapshot.byLogPath[CodexActiveSessionsModel.logLookupKey(source: .antigravity, normalizedPath: path)] = bound
+        snapshot.bySessionID[CodexActiveSessionsModel.sessionLookupKey(source: .antigravity, sessionId: cli.id)] = bound
+        snapshot.liveStateByPresenceKey[CodexActiveSessionsModel.presenceKey(for: bound)] = .activeWorking
+        active.debugApply(PresenceEngine.Emission(snapshot: snapshot, isMembershipChange: true))
+        XCTAssertNotNil(active.presence(for: cli))
+        XCTAssertNil(active.presence(for: desktop))
+        XCTAssertFalse(active.isLive(desktop))
+        XCTAssertFalse(active.isActive(cli))
+    }
+
+    func testAntigravityQuotaMeterAgesOutIdleRowsWithoutUsingPollTimestamps() {
+        let now = Date()
+        let stale = row("stale", source: .antigravity, lastActivityAt: now.addingTimeInterval(-3600))
+        let unknown = row("unknown", source: .antigravity, lastActivityAt: nil)
+        let recent = row("recent", source: .antigravity, lastActivityAt: now.addingTimeInterval(-7 * 60))
+        let open = AntigravityHUDSessions(rows: [stale, unknown, recent], groups: [], isVisible: true, now: now)
+        XCTAssertEqual(open.ungrouped.map(\.id), ["recent"])
+        XCTAssertEqual(AntigravityHUDSessions.paceValue(for: recent, values: [:]), .unavailable)
+        let later = AntigravityHUDSessions(rows: [recent], groups: [], isVisible: true, now: now.addingTimeInterval(9 * 60))
+        XCTAssertTrue(later.isEmpty)
+    }
+
+    func testAntigravityPaceRetainsNotchObservationAcrossHoverCycles() {
+        XCTAssertTrue(AntigravityHUDSessions.observesPace(visibility: .automatic, windowVisible: false, stripExpanded: false))
+        XCTAssertTrue(AntigravityHUDSessions.observesPace(visibility: .automatic, windowVisible: false, stripExpanded: true))
+        XCTAssertTrue(AntigravityHUDSessions.observesPace(visibility: .automatic, windowVisible: true, stripExpanded: nil))
+        XCTAssertFalse(AntigravityHUDSessions.observesPace(visibility: .automatic, windowVisible: false, stripExpanded: nil))
+        XCTAssertFalse(AntigravityHUDSessions.observesPace(visibility: .alwaysOff, windowVisible: true, stripExpanded: true))
+    }
+
+    func testAntigravityRowsMatchQuotaGroupsByModelFamily() {
+        let gemini = AntigravityQuotaSnapshot.Group(name: "Gemini Models", buckets: [
+            .init(id: "gemini-weekly", window: .weekly, remainingFraction: 1, resetAt: nil)
+        ])
+        let claudeGPT = AntigravityQuotaSnapshot.Group(name: "Claude/GPT Models", buckets: [
+            .init(id: "3p-weekly", window: .weekly, remainingFraction: 1, resetAt: nil)
+        ])
+        let sessions = [
+            row("claude", source: .antigravity, antigravityModel: "Claude Sonnet 5.5"),
+            row("gpt", source: .antigravity, antigravityModel: "openai/gpt-5-codex"),
+            row("gemini", source: .antigravity, antigravityModel: "gemini-4-hydrogen-low"),
+            row("unknown", source: .antigravity, antigravityModel: "other-model"),
+            row("opencode"),
+            row("gemini", source: .antigravity, antigravityModel: "gemini-4-hydrogen-low"),
+            row("overflow", source: .antigravity)
+        ]
+        let groups = [gemini, claudeGPT]
+        let layout = AntigravityHUDSessions(rows: sessions, groups: groups, isVisible: true)
+        XCTAssertEqual(layout.byGroupID[gemini.id]?.map(\.id), ["gemini"])
+        XCTAssertEqual(layout.byGroupID[claudeGPT.id]?.map(\.id), ["claude", "gpt"])
+        XCTAssertEqual(layout.ungrouped.map(\.id), ["unknown"])
+        XCTAssertEqual(layout.overflowCount, 1)
+        XCTAssertTrue(AntigravityHUDSessions(rows: sessions, groups: groups, isVisible: false).isEmpty)
+
+        let partial = AntigravityHUDSessions(rows: sessions, groups: [gemini], isVisible: true)
+        XCTAssertEqual(partial.ungrouped.map(\.id), ["claude", "gpt", "unknown"])
+
+        let before = AntigravityHUDSessions(rows: [row("switching", source: .antigravity, antigravityModel: "gemini-4-neon")],
+                                           groups: groups, isVisible: true)
+        let after = AntigravityHUDSessions(rows: [row("switching", source: .antigravity, antigravityModel: "claude-sonnet-5-5-low")],
+                                          groups: groups, isVisible: true)
+        XCTAssertEqual(before.byGroupID.keys.sorted(), [gemini.id])
+        XCTAssertEqual(after.byGroupID.keys.sorted(), [claudeGPT.id])
+        XCTAssertEqual(after.byGroupID[claudeGPT.id]?.map(\.id), ["switching"])
     }
 
     func testTwoPresencesForOneSessionBecomeOneRow() {

@@ -178,16 +178,21 @@ struct RunwayPriceSnapshot: Sendable {
     /// Provider name (`"claude"`, `"codex"`) → semantic hash of that provider's
     /// own rate rows. See `rateRevision(forProvider:)`.
     let providerRevisions: [String: Int]
+    let antigravityQuota: AntigravityQuotaReferenceTable?
+    let antigravityReferencePrices: [String: RunwayModelPrice]
 
     init(models: [String: RunwayModelPrice], aliases: [String: String] = [:],
          updatedDate: String, revision: Int, manifestFingerprint: String,
-         providerRevisions: [String: Int] = [:]) {
+         providerRevisions: [String: Int] = [:], antigravityQuota: AntigravityQuotaReferenceTable? = nil,
+         antigravityReferencePrices: [String: RunwayModelPrice] = [:]) {
         self.models = models
         self.aliases = aliases
         self.updatedDate = updatedDate
         self.revision = revision
         self.manifestFingerprint = manifestFingerprint
         self.providerRevisions = providerRevisions
+        self.antigravityQuota = antigravityQuota
+        self.antigravityReferencePrices = antigravityReferencePrices
     }
 
     /// Semantic hash of one provider's own rate rows. Weekly-quota calibration is
@@ -361,6 +366,7 @@ final class RunwayPriceTable: @unchecked Sendable {
     private let refreshClock: @Sendable () -> ContinuousClock.Instant
     private let requestManifest: ManifestRequest
     private let persistManifest: @Sendable (Data) -> Void
+    private let persistQuotaReference: @Sendable (Data) -> Void
     private var models: [String: RunwayModelPrice] = [:]
     private var aliases: [String: String] = [:]
     private var _revision = 0
@@ -375,6 +381,9 @@ final class RunwayPriceTable: @unchecked Sendable {
     /// `sequence` of the table currently loaded. Strictly increases on every edit.
     private var loadedSequence = 0
     private var providerRevisions: [String: Int] = [:]
+    private var antigravityQuota: AntigravityQuotaReferenceTable?
+    private var antigravityReferencePrices: [String: RunwayModelPrice] = [:]
+    private var antigravityReferenceSequence = 0
 
     struct DecodedManifest {
         let models: [String: RunwayModelPrice]
@@ -384,6 +393,7 @@ final class RunwayPriceTable: @unchecked Sendable {
         let semanticRevision: Int
         let providerRevisions: [String: Int]
         let manifestFingerprint: String
+        let antigravityQuota: AntigravityQuotaReferenceTable?
     }
 
     init(loadBundled: Bool = true, readCache: Bool = true,
@@ -404,6 +414,10 @@ final class RunwayPriceTable: @unchecked Sendable {
             guard !AppRuntime.isRunningTests || cacheDirectory != nil else { return }
             Self.persist(data, to: Self.cacheURL(in: cacheDirectory))
         }
+        persistQuotaReference = { data in
+            guard !AppRuntime.isRunningTests || cacheDirectory != nil else { return }
+            Self.persist(data, to: Self.quotaReferenceCacheURL(in: cacheDirectory))
+        }
         if loadBundled, let decoded = Self.decode(Data(Self.bundledJSON.utf8)) {
             install(decoded)
         }
@@ -412,6 +426,11 @@ final class RunwayPriceTable: @unchecked Sendable {
            let data = try? Data(contentsOf: Self.cacheURL(in: cacheDirectory)),
            let decoded = Self.decode(data) {
             adopt(decoded)
+        }
+        if readCache, (!AppRuntime.isRunningTests || !usesProductionCache),
+           let data = try? Data(contentsOf: Self.quotaReferenceCacheURL(in: cacheDirectory)),
+           let decoded = Self.decode(data) {
+            installQuotaReference(from: decoded)
         }
     }
 
@@ -425,6 +444,17 @@ final class RunwayPriceTable: @unchecked Sendable {
         _revision = decoded.semanticRevision
         providerRevisions = decoded.providerRevisions
         _manifestFingerprint = decoded.manifestFingerprint
+        installQuotaReference(from: decoded)
+    }
+
+    /// Price-only manifest updates keep the last reference and its fallback
+    /// price rows, which stay private to quota estimation.
+    private func installQuotaReference(from decoded: DecodedManifest) {
+        guard let reference = decoded.antigravityQuota, decoded.sequence > antigravityReferenceSequence else { return }
+        antigravityQuota = reference
+        let fallbackModels = reference.fallbackPriceModels
+        antigravityReferencePrices = decoded.models.filter { fallbackModels.contains($0.key) }
+        antigravityReferenceSequence = decoded.sequence
     }
 
     /// The single acceptance rule for every source: take a manifest only when its
@@ -452,7 +482,8 @@ final class RunwayPriceTable: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return RunwayPriceSnapshot(models: models, aliases: aliases, updatedDate: loadedUpdated,
                                    revision: _revision, manifestFingerprint: _manifestFingerprint,
-                                   providerRevisions: providerRevisions)
+                                   providerRevisions: providerRevisions, antigravityQuota: antigravityQuota,
+                                   antigravityReferencePrices: antigravityReferencePrices)
     }
 
     func rateRevision(forProvider provider: String) -> Int {
@@ -496,6 +527,7 @@ final class RunwayPriceTable: @unchecked Sendable {
         let decoded = response?.statusCode == 200 ? data.flatMap(Self.decode) : nil
         if let decoded, let data, adopt(decoded) {
             persistManifest(data)
+            if decoded.antigravityQuota != nil { persistQuotaReference(data) }
         }
         lock.lock(); defer { lock.unlock() }
         let delay: Duration
@@ -528,6 +560,7 @@ final class RunwayPriceTable: @unchecked Sendable {
         let updated: String?
         let aliases: [String: String]?
         let models: [String: RawPrice]
+        let antigravityQuota: AntigravityQuotaReferenceTable?
     }
     /// The five rate fields, shared by a model's standard rates and its nested
     /// `fast` object. Spelled out twice rather than made recursive because a struct
@@ -686,6 +719,7 @@ final class RunwayPriceTable: @unchecked Sendable {
               !manifest.models.isEmpty,
               manifest.models.values.allSatisfy(\.isValid) else { return nil }
         let models = manifest.models.mapValues(\.modelPrice)
+        guard manifest.antigravityQuota?.isValid(in: models) ?? true else { return nil }
         // An alias whose target row is missing is dropped rather than failing the
         // whole manifest; keys are compared lowercased by the resolver.
         let aliases = (manifest.aliases ?? [:]).reduce(into: [String: String]()) { out, pair in
@@ -698,6 +732,7 @@ final class RunwayPriceTable: @unchecked Sendable {
         object.removeValue(forKey: "_note")
         object.removeValue(forKey: "updated")
         object.removeValue(forKey: "sequence")
+        object.removeValue(forKey: "antigravityQuota")
         guard let semantic = stableHash(object) else { return nil }
 
         // Only the provider's own rows hash in, and only their rate-bearing fields,
@@ -741,7 +776,7 @@ final class RunwayPriceTable: @unchecked Sendable {
         return DecodedManifest(models: models, aliases: aliases, updated: manifest.updated ?? "",
                                sequence: sequence, semanticRevision: semantic,
                                providerRevisions: providerRevisions,
-                               manifestFingerprint: fingerprint)
+                               manifestFingerprint: fingerprint, antigravityQuota: manifest.antigravityQuota)
     }
 
     private static func stableHash(_ object: Any) -> Int? {
@@ -766,6 +801,10 @@ final class RunwayPriceTable: @unchecked Sendable {
         let dir = base.appendingPathComponent("AgentSessions", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent(cacheFileName)
+    }
+
+    private static func quotaReferenceCacheURL(in directory: URL?) -> URL {
+        cacheURL(in: directory).deletingLastPathComponent().appendingPathComponent("antigravity-quota-reference-v2.json")
     }
 
     #if DEBUG
@@ -819,9 +858,14 @@ final class RunwayPriceTable: @unchecked Sendable {
     static let bundledJSON = """
     {
       "version": 2,
-      "sequence": 2026120101,
-      "updated": "2026-12-01",
-      "aliases": { "claude sonnet 4.6": "claude-sonnet-4-6", "gemini 3.6 flash": "gemini-3.6-flash", "gemini 3.8 flash": "gemini-3.8-flash", "gemini-4-neon-medium": "gemini-4-neon", "gemini-4-neon-xhigh": "gemini-4-neon", "gemini-3.8-flash-medium": "gemini-3.8-flash", "cline-free/deepseek-v4.1-flash": "opencode/deepseek-v4.1-flash", "deepseek-v4.1-flash-free": "opencode/deepseek-v4.1-flash", "opencode/deepseek-v4.1-flash-free": "opencode/deepseek-v4.1-flash" },
+      "sequence": 2026120301,
+      "updated": "2026-12-03",
+      "antigravityQuota": {
+        "basis": "Google AI Pro. Claude Sonnet 5.5 Low held-out check for the default and one Gemini 4 Neon Medium turn for the Gemini pool. Other models and plans use reference estimates.",
+        "fallback": { "weeklyPointsPerDollar": 22.989924, "fiveHourPointsPerDollar": 45.980075, "fallbackPriceModel": "claude-sonnet-5-5" },
+        "pools": { "gemini": { "weeklyPointsPerDollar": 0.833396, "fiveHourPointsPerDollar": 3.333348, "fallbackPriceModel": "gemini-4-neon" } }
+      },
+      "aliases": { "claude-sonnet-5-5-low": "claude-sonnet-5-5", "claude sonnet 5.5": "claude-sonnet-5-5", "claude sonnet 4.6": "claude-sonnet-4-6", "gemini 3.6 flash": "gemini-3.6-flash", "gemini 3.8 flash": "gemini-3.8-flash", "gemini-4-neon-medium": "gemini-4-neon", "gemini-4-neon-xhigh": "gemini-4-neon", "gemini-3.8-flash-medium": "gemini-3.8-flash", "cline-free/deepseek-v4.1-flash": "opencode/deepseek-v4.1-flash", "deepseek-v4.1-flash-free": "opencode/deepseek-v4.1-flash", "opencode/deepseek-v4.1-flash-free": "opencode/deepseek-v4.1-flash" },
       "_note": "2026-12-01: GPT-5.6 Sol, its default alias, and the codex-auto-review estimate use the OpenAI list rate outside the August 21 through November 30, 2026 promotional period. 2026-11-17: OpenAI and Anthropic list rates include GPT-6.2 and Fable/Mythos 5.2 Standard and Fast. DeepSeek V4.1 Flash uses the published fixed OpenCode Console rate for the named routes; direct DeepSeek peak/off-peak remains unresolved. Nemotron 3.5 Super VL uses the published OpenRouter API-equivalent rate. USD per million tokens. Served read-only to Agent Sessions' Session Runway $ burn; no user data is sent. Verified 2026-10-11 UTC from platform.claude.com and developers.openai.com. Claude Opus 4 and 4.1 retain their historical $15/$75 rates; generic Claude family aliases accept only versions with the same rate. Opus 5.5 cache reads are $0.20/MTok and fast input/output are $8/$40. Sonnet 5.5 is $2/$10 input/output, $0.10 cache reads (0.05x input), and $2.50/$4 cache writes. Fable and Mythos 5.1 cache reads are $0.25/MTok. GPT-6.1 Sol pricing verified 2026-09-30 UTC at developers.openai.com/api/docs/models/gpt-6.1-sol: $2/$10 input/output, $0.10 cache reads, $2.50 cache writes, and 2x fast rates. GPT-6.1 Terra pricing verified 2026-10-27 UTC at developers.openai.com/api/docs/pricing: $1/$5 input/output, $0.05 cache reads, $1.25 30-minute and $2.50 12-hour cache writes, and 2x fast rates. Astra, GPT-6.1 Sol/Terra, GPT-6 Sol/Luna, GPT-5.6 Sol, GPT-5.5, and GPT-5.4 requests above 272K input tokens use 2x input and 1.5x output rates. GPT prefix fallback accepts dated snapshots only; Claude family fallbacks accept only verified versions. cachedInputPerMTok is cache read; cacheWritePerMTok is the short-retention cache write (Claude 5-minute, 1.25x input; OpenAI 30-minute) and cacheWrite1hPerMTok the long-retention one (Claude 1-hour, 2x input; OpenAI 12-hour). OpenAI 30-minute and 12-hour write rates verified 2026-10-27 UTC at developers.openai.com/api/docs/pricing. Codex logs cache writes with no retention tier, so they price at the 30-minute rate. A positive cache-write volume with no published GPT write rate is unavailable. The optional fast object supplies model-specific fast-mode rates. codex-auto-review is an unpublished internal label priced at the GPT-5.6 Sol default. Schema 2. Clients adopt a manifest only when sequence is strictly greater than the loaded one, so raise sequence (YYYYMMDDNN) on every edit, in BOTH docs/prices-v2.json and the bundled copy in RunwayPriceTable.swift. Claude, GPT and codex-auto-review rows must also stay identical in the legacy docs/prices.json. Vendor rows below are schema-2 only and never go into docs/prices.json. Google rates verified 2026-10-14 at ai.google.dev: Gemini 3.8 Flash and 3.6 Flash Standard rates apply through December 31, 2026; their periods entry carries the $1.50/$0.15/$7.50 Google publishes from January 1, 2027, so usage is priced at the rate in force when it happened. A periods entry starts at midnight UTC on its from date and keeps the row's fast, longContext and inferenceGeoUSMultiplier unless it sets its own; older clients ignore it and keep the row's own rates; context-caching storage is billed per hour, so no cache-write rate. Z.ai rates verified 2026-10-14 at docs.z.ai. MiniMax rates verified 2026-10-14 at platform.minimax.io; minimax-m3.1-flash ($0.15 input, $0.015 cached input, $0.60 output) verified 2026-10-21 there, with no published cache-write rate or long-context tier, and free routes (cline-free/minimax-m3.1-flash) price at this base-model row. Moonshot rates verified 2026-10-14 at platform.kimi.ai. xAI rates verified 2026-10-14 at docs.x.ai: grok-4.6 bills every token at 2x when the prompt reaches 200k tokens; thresholdInputTokens is exclusive, so it is 199999. Meta rates verified 2026-10-14 at dev.meta.ai: muse-spark-1.3 is the Standard-mode rate; Meta states no long-context premium. muse-spark-1.3-contributor is Meta's Contributor-mode model ($0.10 input, $0.002 cached input, $0.20 output), verified 2026-10-14 at dev.meta.ai/docs/pricing-rate-limits; free contributor routes (muse-spark-1.3-contributor-free, cline-free/muse-spark-1.3-contributor) are priced at this base-model row. Aliases map the display names Antigravity records (Claude Sonnet 4.6, Gemini 3.6 Flash, Gemini 3.8 Flash; effort suffix stripped, lowercased) to their rows; added 2026-10-14.",
       "models": {
         "opencode/deepseek-v4.1-flash": {"inputPerMTok": 0.3, "cachedInputPerMTok": 0.006, "outputPerMTok": 1.2, "cacheWritePerMTok": null},

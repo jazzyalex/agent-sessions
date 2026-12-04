@@ -350,7 +350,9 @@ final class Stage0GoldenFixturesTests: XCTestCase {
         XCTAssertTrue(full.events.contains { $0.kind == .user })
         XCTAssertTrue(full.events.contains { $0.kind == .tool_call && $0.toolName == "list_dir" })
         XCTAssertTrue(full.events.contains { $0.kind == .tool_result })
-        XCTAssertEqual(full.model, "Gemini 3.5 Flash (Medium)")
+        // The planner reports the model that actually ran after the user selected a model.
+        XCTAssertEqual(preview.model, "gemini-3.8-flash-medium")
+        XCTAssertEqual(full.model, "gemini-3.8-flash-medium")
         // The model's actual answer (PLANNER_RESPONSE.content) is surfaced, not just thinking.
         XCTAssertTrue(full.events.contains { $0.kind == .assistant && ($0.text ?? "").contains("The directory contains a.txt and b.txt.") })
 

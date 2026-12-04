@@ -234,6 +234,7 @@ final class HeadlessAgentPresenceTests: XCTestCase {
         XCTAssertEqual(matches.openCode, [107, 108])
         XCTAssertEqual(matches.headlessOpenCode, [107])
         XCTAssertEqual(matches.antigravity, [110])
+        XCTAssertEqual(matches.headlessAntigravity, [109])
     }
 
     func testHeadlessAgentPIDs_selectsNoTTYCLIRunsOnly() {

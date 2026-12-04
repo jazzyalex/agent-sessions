@@ -24,6 +24,7 @@ enum AntigravityTranscriptParser {
         var events: [SessionEvent] = []
         var firstUserText: String? = nil
         var model: String? = nil
+        var selectedModel: String? = nil
         var lastToolName: String? = nil
         // Tool results follow their PLANNER_RESPONSE in call order, so the names of
         // the calls not yet answered pair each result with the call that made it.
@@ -53,13 +54,16 @@ enum AntigravityTranscriptParser {
             case "USER_INPUT":
                 let unwrapped = unwrapUserRequest(content ?? "")
                 if firstUserText == nil { firstUserText = unwrapped }
-                // `Session.model` is the current (last selected) model, matching the
-                // descriptor: "current model comes from loaded Session metadata".
-                if let selected = modelName(fromUserInput: content ?? "") { model = selected }
+                if let selected = AntigravityTelemetryAccumulator.selectedModel(in: obj) {
+                    selectedModel = selected
+                    model = selected
+                }
                 if includeEvents {
                     events.append(makeEvent(sid, eventID(idx), ts, .user, "user", unwrapped, nil, nil, nil, raw))
                 }
             case "PLANNER_RESPONSE":
+                // A response's explicit model overrides the selection for that turn only.
+                model = AntigravityTelemetryAccumulator.plannerModel(in: obj) ?? selectedModel
                 if includeEvents {
                     // A PLANNER_RESPONSE may carry the model's actual answer in `content`
                     // and/or internal reasoning in `thinking`. Prefer the answer.
@@ -207,14 +211,12 @@ enum AntigravityTranscriptParser {
 
     static func conversationID(for url: URL) -> String? {
         // .../brain/<id>/.system_generated/logs/transcript.jsonl  → <id>
-        let comps = url.pathComponents
-        if let i = comps.firstIndex(of: "brain"), i + 1 < comps.count {
-            return comps[i + 1]
+        let components = url.pathComponents
+        if let marker = components.lastIndex(of: ".system_generated"), marker > 0 {
+            return components[marker - 1]
         }
-        // Otherwise derive <id> from the conversation folder that holds
-        // .system_generated/logs/transcript.jsonl.
-        if let i = comps.firstIndex(of: ".system_generated"), i > 0 {
-            return comps[i - 1]
+        if let brain = components.lastIndex(of: "brain"), brain + 1 < components.count {
+            return components[brain + 1]
         }
         return nil
     }

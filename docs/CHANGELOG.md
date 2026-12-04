@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Highlights
+
+- **See which Antigravity session is using your quota.** Quota Meter shows 5-hour and weekly account balances and reset times for Gemini and Other. Claude and GPT models inside Antigravity use the Other pool. Turn on **Enable Antigravity tracking** in Settings → Usage Tracking.
+- **Follow Gemini and Claude side by side.** Session Runway groups active Antigravity CLI sessions by their current model and shows estimated quota burn, tokens per hour, or estimated API-equivalent cost per hour. It reads local transcripts and requires no CLI hooks.
+- **Find Antigravity conversations by project.** Sessions uses saved project folders and generated titles when available. Child sessions appear beneath their parent. Open Antigravity Desktop and copy a conversation ID from the session actions.
+
+### Improvements
+
+- Quota Meter retains the latest Antigravity balance for up to five minutes during a temporary refresh failure and labels it while retrying.
+- Runway starts after a minute of observation and shows up to five minutes of activity. When account quota is unavailable, the quota views show token pace. Incomplete usage shows as unavailable.
+
 ## [7.0.2] - 2026-12-02
 
 ### Highlights

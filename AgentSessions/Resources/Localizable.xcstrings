@@ -1,6 +1,539 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Track Antigravity quota and find your conversations by project.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Track Antigravity quota and find your conversations by project."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跟踪 Antigravity 配额，并按项目查找对话。"
+          }
+        }
+      }
+    },
+    "See Antigravity quota in action": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See Antigravity quota in action"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看 Antigravity 配额"
+          }
+        }
+      }
+    },
+    "See 5-hour and weekly balances for Gemini and Other. Session Runway shows estimated burn for active Antigravity CLI sessions. Turn on Antigravity tracking in Settings.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "See 5-hour and weekly balances for Gemini and Other. Session Runway shows estimated burn for active Antigravity CLI sessions. Turn on Antigravity tracking in Settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看 Gemini 和其他模型的 5 小时及每周配额余额。Session Runway 会显示活跃 Antigravity CLI 会话的预估消耗速率。请在设置中启用 Antigravity 跟踪。"
+          }
+        }
+      }
+    },
+    "Find Antigravity conversations by project": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find Antigravity conversations by project"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按项目查找 Antigravity 对话"
+          }
+        }
+      }
+    },
+    "Browse saved project folders and generated conversation titles. Child sessions appear under their parent when Antigravity records the relationship.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Browse saved project folders and generated conversation titles. Child sessions appear under their parent when Antigravity records the relationship."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浏览已保存的项目文件夹和生成的对话标题。如果 Antigravity 记录了从属关系，子会话会显示在父会话下方。"
+          }
+        }
+      }
+    },
+    "Estimated quota burn from observed tokens and reference rates. Actual usage can vary by model and plan.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated quota burn from observed tokens and reference rates. Actual usage can vary by model and plan."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根据观察到的令牌数和参考速率估算配额消耗。实际用量可能因所用模型和套餐而异。"
+          }
+        }
+      }
+    },
+    "Tokens per hour from up to five minutes of observed usage.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tokens per hour from up to five minutes of observed usage."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根据最多五分钟观察到的用量计算每小时令牌数。"
+          }
+        }
+      }
+    },
+    "Estimated API-equivalent cost per hour from up to five minutes of observed usage.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated API-equivalent cost per hour from up to five minutes of observed usage."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "根据最多五分钟观察到的用量估算每小时等效 API 费用。"
+          }
+        }
+      }
+    },
+    "Antigravity pace needs one minute of continuous observation.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity pace needs one minute of continuous observation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 速率需要持续观察一分钟。"
+          }
+        }
+      }
+    },
+    "Measuring Antigravity usage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Measuring Antigravity usage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在测量 Antigravity 用量"
+          }
+        }
+      }
+    },
+    "Last read %lld min ago · retrying": {
+      "comment": "Antigravity quota cache status, with minutes since the last successful reading.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last read %lld min ago · retrying"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上次读取于 %lld 分钟前 · 正在重试"
+          }
+        }
+      }
+    },
+    "Update Antigravity CLI to read account quota.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Antigravity CLI to read account quota."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新 Antigravity CLI 以读取账户配额。"
+          }
+        }
+      }
+    },
+    "Enable Antigravity tracking": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Antigravity tracking"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 Antigravity 用量跟踪"
+          }
+        }
+      }
+    },
+    "Read account quota through the signed-in Antigravity CLI while its section is visible.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read account quota through the signed-in Antigravity CLI while its section is visible."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示此区块时，通过已登录的 Antigravity CLI 读取账户配额。"
+          }
+        }
+      }
+    },
+    "Show or hide the %@ section in Quota Meter.": {
+      "comment": "Placeholder is the name of the usage provider.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show or hide the %@ section in Quota Meter."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在配额表中显示或隐藏 %@ 区块。"
+          }
+        }
+      }
+    },
+    "This controls the sections in Quota Meter. Antigravity refreshes while its section is visible.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This controls the sections in Quota Meter. Antigravity refreshes while its section is visible."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在此设置配额表显示的区块。显示 Antigravity 区块时会刷新其配额。"
+          }
+        }
+      }
+    },
+    "Choose which usage sections appear here. Antigravity refreshes while its section is visible.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose which usage sections appear here. Antigravity refreshes while its section is visible."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择要在此显示的用量区块。显示 Antigravity 区块时会刷新其配额。"
+          }
+        }
+      }
+    },
+    "Open Antigravity": {
+      "comment": "Open the installed Antigravity desktop app.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Antigravity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 Antigravity"
+          }
+        }
+      }
+    },
+    "Copy Conversation ID": {
+      "comment": "Copy the Antigravity conversation identifier.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Conversation ID"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制对话 ID"
+          }
+        }
+      }
+    },
+    "Antigravity desktop is not installed.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity desktop is not installed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未安装 Antigravity 桌面应用。"
+          }
+        }
+      }
+    },
+    "Could not open Antigravity desktop.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not open Antigravity desktop."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开 Antigravity 桌面应用。"
+          }
+        }
+      }
+    },
+    "The Antigravity conversation ID is unavailable.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Antigravity conversation ID is unavailable."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取 Antigravity 对话 ID。"
+          }
+        }
+      }
+    },
+    "Installed Antigravity CLI does not support --conversation.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed Antigravity CLI does not support --conversation."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已安装的 Antigravity CLI 不支持 --conversation 参数。"
+          }
+        }
+      }
+    },
+    "Antigravity CLI unavailable. Check its path in Settings.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI unavailable. Check its path in Settings."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity CLI 不可用。请在设置中检查其路径。"
+          }
+        }
+      }
+    },
+    "Sign in to Antigravity CLI to read usage.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to Antigravity CLI to read usage."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请登录 Antigravity CLI 以查看用量。"
+          }
+        }
+      }
+    },
+    "Account quota is unavailable for this Antigravity CLI sign-in method.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Account quota is unavailable for this Antigravity CLI sign-in method."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 Antigravity CLI 登录方式无法查看账户配额。"
+          }
+        }
+      }
+    },
+    "Antigravity quota request timed out.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity quota request timed out."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 配额查询超时。"
+          }
+        }
+      }
+    },
+    "Antigravity returned unreadable quota data.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity returned unreadable quota data."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 返回的配额数据无法读取。"
+          }
+        }
+      }
+    },
+    "Could not refresh Antigravity quota.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not refresh Antigravity quota."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法刷新 Antigravity 配额。"
+          }
+        }
+      }
+    },
+    "Antigravity": {
+      "comment": "Product name.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity"
+          }
+        }
+      }
+    },
+    "Refresh Antigravity quota": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh Antigravity quota"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新 Antigravity 配额"
+          }
+        }
+      }
+    },
+    "Reading quota…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reading quota…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在读取配额…"
+          }
+        }
+      }
+    },
+    "Antigravity quota is stale. Refresh to see current balances.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity quota is stale. Refresh to see current balances."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Antigravity 配额数据已过期。请刷新以查看当前余额。"
+          }
+        }
+      }
+    },
     "View contributing sessions": {
       "localizations": {
         "en": {
@@ -9993,22 +10526,6 @@
         }
       }
     },
-    "Choose which usage sections appear here. Tracking continues while a section is hidden.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose which usage sections appear here. Tracking continues while a section is hidden."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择此处显示哪些用量分区。隐藏分区后仍会继续跟踪。"
-          }
-        }
-      }
-    },
     "Choose which usage sources can send limit alerts.": {
       "localizations": {
         "en": {
@@ -18749,6 +19266,23 @@
         }
       }
     },
+    "Other": {
+      "comment": "Compact Antigravity quota row label for the pool that includes Claude and GPT models.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "其他"
+          }
+        }
+      }
+    },
     "Output includes %@ reasoning tokens.": {
       "comment": "Session info copy. Preserve runtime placeholders and allow value reordering for grammar.",
       "localizations": {
@@ -24158,23 +24692,6 @@
         }
       }
     },
-    "Show or hide the %@ section in Quota Meter. Tracking continues while hidden.": {
-      "comment": "User-visible copy from PreferencesView+Usage. Preserve runtime placeholders and allow value reordering for grammar.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show or hide the %@ section in Quota Meter. Tracking continues while hidden."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "显示或隐藏额度监视器中的“%@”部分。隐藏后仍会继续跟踪。"
-          }
-        }
-      }
-    },
     "Show or hide the %@ section.": {
       "comment": "User-visible copy from AgentCockpitHUDView. Preserve runtime placeholders and allow value reordering for grammar.",
       "localizations": {
@@ -26004,22 +26521,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "此智能体已在“通用 → 活跃的 CLI 智能体”中停用。"
-          }
-        }
-      }
-    },
-    "This controls only the standalone Quota Meter. Tracking, the main-window footer, the menu bar, and session indexing are unchanged.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This controls only the standalone Quota Meter. Tracking, the main-window footer, the menu bar, and session indexing are unchanged."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "此设置仅控制独立的额度监视器，不会影响跟踪、主窗口页脚、菜单栏和会话索引。"
           }
         }
       }

@@ -785,7 +785,7 @@ final class RunwayManifestTestTransport: @unchecked Sendable {
     var lastRequest: URLRequest? { lock.withLock { requests.last } }
     var persistedCount: Int { lock.withLock { writes } }
 
-    func makeTable(loadBundled: Bool = true) -> RunwayPriceTable {
+    func makeTable(loadBundled: Bool = true, cacheDirectory: URL? = nil) -> RunwayPriceTable {
         RunwayPriceTable(loadBundled: loadBundled, readCache: false,
                          refreshClock: { [self] in lock.withLock { instant } },
                          requestManifest: { [self] request, completion in
@@ -794,6 +794,7 @@ final class RunwayManifestTestTransport: @unchecked Sendable {
                                  pending = completion
                              }
                          },
+                         cacheDirectory: cacheDirectory,
                          persistManifest: { [self] _ in lock.withLock { writes += 1 } })
     }
 

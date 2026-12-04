@@ -45,6 +45,21 @@ CHANGELOG already records it. The `##` sections are areas of the codebase, not p
 
 ---
 
+## Quota Meter
+
+### Establish Antigravity desktop conversation ownership and quota attribution
+> **partial** · sev: med · urg: low · verified 2026-12-03
+
+- **What:** Quota Meter shows per-session CLI pace measured from newly observed usage. Desktop conversation presence and per-session quota attribution still require evidence.
+- **Where:** [Live probe notes and fixtures](../AgentSessionsTests/Fixtures/AntigravityLiveSessions/README.md), [bounded transcript reader](../AgentSessions/Telemetry/AntigravityRecentUsageReader.swift).
+- **Why deferred:** In a CLI probe, the planner row carried the user input timestamp and arrived roughly four seconds later, with the final response. The idle desktop backend held 71 conversation databases open and retained the new conversation's handle through the first post-response sample.
+- **Quota check:** A 15-minute idle control reproduced the exact Gemini balance changes seen around the earlier 14,100-token test turn. Weekly moved by 0.06566644 percentage points and 5h by 0.26265979, with fixed reset timestamps and no local transcript changes. The control skipped the matched turn. Neither window supplied a calibration factor.
+- **CLI account scope:** The CLI status hook carried the signed-in account, exact resumed conversation ID, selected model, and all four quota buckets together. The reported transcript path did not resolve to the existing log. The hook did not supply when the provider observed the balances or a per-conversation debit.
+- **Alternate sources:** Refreshed desktop Settings matched the same account's CLI quota at whole-percent precision. Explicit interactive `/usage` still returned both Gemini balance pairs during a six-sample idle control with no transcript changes. The examined public contracts and local transcript fields exposed no per-conversation baseline debit.
+- **Reference estimates:** Quota Meter applies the Sonnet holdout calibration and the Gemini Neon spot-check as separate pool references through the pricing manifest. Observed CLI tokens are the only session input. Actual debit by plan and model family still needs broader evidence.
+- **Risk if wrong:** Start timestamps used as completion times misstate hourly rates. A backend handle alone can put an idle or unrelated conversation in the live list.
+- **To close:** Verify an exact desktop turn signal before showing desktop activity. For account-pool attribution, validate account-to-transcript joins, model-to-pool mapping, and reproducible usage-to-balance changes for each pool and window.
+
 ## Search and Transcript Integrity
 
 ### Align bounded OpenCode legacy search with shared-store ownership

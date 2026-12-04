@@ -22,9 +22,28 @@ struct AntigravityTelemetryAccumulator {
     private var sawAnyRecord = false
     private var sawUsageRecord = false
     private var invalidUsageRecord = false
-    /// The model selected by the most recent `USER_INPUT` settings change, in file
-    /// order. Planner events before the first observed selection stay nil (unpriced).
-    private var activeModel: String?
+    private var totalTokens = 0
+    private let latestAllowedTimestamp: Date?
+    private let timestamps = ClaudeRunwayLog.TimestampParser()
+
+    init(latestAllowedTimestamp: Date? = nil, activeModel: String? = nil) {
+        self.latestAllowedTimestamp = latestAllowedTimestamp
+        self.activeModel = activeModel
+    }
+    /// The latest explicit selection. Each response can override it for that turn.
+    private(set) var activeModel: String?
+
+    static func selectedModel(in object: [String: Any]) -> String? {
+        guard object["type"] as? String == "USER_INPUT" else { return nil }
+        return AntigravityTranscriptParser.modelName(fromUserInput: object["content"] as? String ?? "")
+    }
+
+    static func plannerModel(in object: [String: Any]) -> String? {
+        guard object["type"] as? String == "PLANNER_RESPONSE",
+              let model = (object["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !model.isEmpty else { return nil }
+        return model
+    }
 
     mutating func consume(line: String, index: Int) {
         // Model selections arrive embedded in USER_INPUT content. Only such a line
@@ -32,9 +51,7 @@ struct AntigravityTelemetryAccumulator {
         // without JSON work.
         if line.contains("\"USER_INPUT\""), line.contains("Model Selection"),
            let object = ClaudeRunwayLog.jsonObject(line),
-           object["type"] as? String == "USER_INPUT",
-           let selected = AntigravityTranscriptParser.modelName(
-               fromUserInput: object["content"] as? String ?? "") {
+           let selected = Self.selectedModel(in: object) {
             activeModel = selected
             return
         }
@@ -50,17 +67,27 @@ struct AntigravityTelemetryAccumulator {
         }
         guard object["type"] as? String == "PLANNER_RESPONSE" else { return }
         sawAnyRecord = true
-        guard let components = Self.components(in: object) else {
+        let timestamp = timestamps.date(object["created_at"])
+        if let latestAllowedTimestamp, timestamp.map({ $0 <= latestAllowedTimestamp }) != true {
             invalidUsageRecord = true
             return
         }
+        guard let components = Self.components(in: object), let tokens = components.topLine else {
+            invalidUsageRecord = true
+            return
+        }
+        let (total, overflow) = totalTokens.addingReportingOverflow(tokens)
+        guard !overflow else {
+            invalidUsageRecord = true
+            return
+        }
+        totalTokens = total
         sawUsageRecord = true
 
         let fresh = components.fresh
         let cacheRead = components.cacheRead
         let output = components.output
-        let reportedModel = (object["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = reportedModel.flatMap { $0.isEmpty ? nil : $0 } ?? activeModel
+        let model = Self.plannerModel(in: object) ?? activeModel
         slices.addComponents(fresh: fresh,
                              cacheRead: cacheRead,
                              write5m: 0,
@@ -69,11 +96,11 @@ struct AntigravityTelemetryAccumulator {
                              model: model,
                              effort: nil,
                              speed: Self.speed)
-        guard (components.topLine ?? 0) > 0 else { return }
+        guard tokens > 0 else { return }
 
         events.append(TelemetryUsageEvent(
             recordID: "PLANNER_RESPONSE:\(index)",
-            observedAt: ClaudeRunwayLog.date(object["created_at"]),
+            observedAt: timestamp,
             anchorLine: index,
             usageFamily: "PLANNER_RESPONSE",
             ownership: .session,
@@ -91,7 +118,7 @@ struct AntigravityTelemetryAccumulator {
     func finish() -> SessionTelemetry {
         let summary: TelemetryUsageSummary? = sawAnyRecord
             ? TelemetryUsageSummary(
-                topLineTokens: invalidUsageRecord ? 0 : slices.topLineTokens,
+                topLineTokens: invalidUsageRecord ? 0 : totalTokens,
                 hasComponentBreakdown: sawUsageRecord && !invalidUsageRecord,
                 recordedTotalTokens: nil,
                 usageFamilies: sawUsageRecord || invalidUsageRecord ? ["PLANNER_RESPONSE"] : [],
