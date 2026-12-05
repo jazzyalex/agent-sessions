@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - OpenCode live-status indicators use the saved session ID for SQLite sessions, reducing file lookups while browsing the session list.
 - Search indexing prepares session file references off the main thread and avoids scheduling a retry while the current pass is still running.
+- The transcript toolbar reuses filter controls and tooltip text when switching conversations or receiving new output.
 
 ### Bug Fixes
 
