@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Improvements
+
+- OpenCode live-status indicators use the saved session ID for SQLite sessions, reducing file lookups while browsing the session list.
+
 ## [8.0] - 2026-12-03
 
 ### Highlights
