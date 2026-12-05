@@ -29808,6 +29808,40 @@
         }
       }
     },
+    "Recorded cost": {
+      "comment": "Economics total from costs saved in usage records, separate from API-equivalent pricing.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recorded cost"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已记录的费用"
+          }
+        }
+      }
+    },
+    "From available usage records": {
+      "comment": "Explains that the recorded cost total includes only usage records that provide a cost.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From available usage records"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "来自可用的用量记录"
+          }
+        }
+      }
+    },
     "Only the selected date range is analyzed.": {
       "localizations": {
         "en": {

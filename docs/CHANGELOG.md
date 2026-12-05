@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Economics shows costs recorded by OpenCode for the selected filters, separately from API-equivalent estimates.
+
 ## [8.0] - 2026-12-03
 
 ### Highlights
