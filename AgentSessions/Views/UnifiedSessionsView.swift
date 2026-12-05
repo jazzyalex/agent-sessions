@@ -1118,6 +1118,8 @@ struct UnifiedSessionsView: View {
 	        let showModified = columnVisibility.showModifiedColumn
         let showProject = columnVisibility.showProjectColumn
         let showMsgs = columnVisibility.showMsgsColumn
+        let showRecordedCost = columnVisibility.showRecordedCostColumn
+        let showAPIEquivalentCost = columnVisibility.showAPIEquivalentCostColumn
         let columnSort = tableSortOrder
         let rowHeight: CGFloat = usesRelevanceOrder ? 36 : 28
         return Table(cachedRows, selection: tableSingleSelection, sortOrder: columnSort) {
@@ -1188,6 +1190,24 @@ struct UnifiedSessionsView: View {
             .width(min: showProject ? 120 : 0,
                    ideal: showProject ? 160 : 0,
                    max: showProject ? 240 : 0)
+
+            TableColumn("Recorded cost") { session in
+                if showRecordedCost {
+                    SessionCostCell(session: session, metric: .recorded)
+                }
+            }
+            .width(min: showRecordedCost ? 110 : 0,
+                   ideal: showRecordedCost ? 120 : 0,
+                   max: showRecordedCost ? 150 : 0)
+
+            TableColumn("API-equivalent") { session in
+                if showAPIEquivalentCost {
+                    SessionCostCell(session: session, metric: .apiEquivalent)
+                }
+            }
+            .width(min: showAPIEquivalentCost ? 110 : 0,
+                   ideal: showAPIEquivalentCost ? 120 : 0,
+                   max: showAPIEquivalentCost ? 150 : 0)
 
             TableColumn("Msgs", value: \Session.messageCount) { s in
                 Text(String(s.messageCount))
@@ -4856,6 +4876,48 @@ private struct ProjectCellView: View {
             }
         }
         .id("project-cell-\(id)")
+    }
+}
+
+private struct SessionCostCell: View {
+    enum Metric {
+        case recorded
+        case apiEquivalent
+    }
+
+    let session: Session
+    let metric: Metric
+    @Environment(\.locale) private var locale
+    @State private var cost: Double?
+
+    var body: some View {
+        Text(verbatim: cost.map { TranscriptTelemetryPresentation.formattedCostUSD($0, locale: locale) } ?? "—")
+            .font(.system(size: 13, weight: .regular, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .task(id: session.contentRevision) {
+                cost = nil
+                let descriptor = SessionSourceRegistry.descriptor(for: session.source)
+                let supported = switch metric {
+                case .recorded: descriptor.telemetry.recordsRequestCost
+                case .apiEquivalent: descriptor.telemetry.cost.isAvailable
+                }
+                guard supported else { return }
+
+                // Skip rows that scroll offscreen before they settle. The shared
+                // engine coalesces scans when both columns request the same row.
+                do {
+                    try await Task.sleep(for: .milliseconds(150))
+                } catch {
+                    return
+                }
+                let telemetry = await SessionTelemetryEngine.shared.telemetry(for: session)
+                guard !Task.isCancelled else { return }
+                switch metric {
+                case .recorded: cost = telemetry?.sessionRecordedCostUSD
+                case .apiEquivalent: cost = telemetry?.costEstimate?.apiEquivalentUSD
+                }
+            }
     }
 }
 

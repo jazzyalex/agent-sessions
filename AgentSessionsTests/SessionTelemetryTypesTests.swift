@@ -161,6 +161,30 @@ final class SessionTelemetryTypesTests: XCTestCase {
         XCTAssertNil(telemetry.descendantTopLineTokens)
     }
 
+    func testSessionRecordedCostCountsOnlyOwnUsageAndPreservesZero() {
+        func event(_ ownership: TelemetryUsageOwnership, cost: Double?) -> TelemetryUsageEvent {
+            TelemetryUsageEvent(
+                recordID: nil, observedAt: nil, anchorLine: 0,
+                usageFamily: "test", ownership: ownership,
+                model: nil, reasoningEffort: nil, speed: "standard-normalized",
+                freshInputTokens: 100, cacheReadTokens: 0,
+                cacheWrite5mTokens: 0, cacheWrite1hTokens: 0,
+                outputTokens: 0, contextInputTokens: 100, recordedCostUSD: cost)
+        }
+        func total(_ events: [TelemetryUsageEvent]) -> Double? {
+            SessionTelemetry(
+                source: .opencode, initialConfiguration: nil, currentConfiguration: nil,
+                configurationChanges: [], usageSlices: [], usageEvents: events,
+                usageSummary: nil, costEstimate: nil).sessionRecordedCostUSD
+        }
+
+        let delegated = event(.descendant, cost: 5)
+        let missing = event(.session, cost: nil)
+        XCTAssertNil(total([missing, delegated]))
+        XCTAssertEqual(total([event(.session, cost: 0), missing, delegated]), 0)
+        XCTAssertEqual(total([event(.session, cost: 1.25), event(.session, cost: 0.75), delegated]), 2)
+    }
+
     func testOwnershipTotalsFailClosedOnCrossEventOverflow() {
         let halfMax = Int.max / 2 + 1
         let event = { (id: String) in

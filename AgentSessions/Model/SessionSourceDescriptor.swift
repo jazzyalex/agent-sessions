@@ -233,6 +233,8 @@ struct TelemetryCapabilities: Equatable, Sendable {
     /// row whose cache-write rate differs from its input rate, because the hidden
     /// writes would be billed at the input rate.
     var recordsCacheWrites: Bool = true
+    /// The source can supply a recorded dollar amount on request usage events.
+    var recordsRequestCost: Bool = false
 
     /// The common Plan A shape: one reason, all four dimensions unavailable.
     static func allUnavailable(_ reason: String) -> TelemetryCapabilities {

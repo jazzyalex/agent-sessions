@@ -508,6 +508,16 @@ public struct SessionTelemetry: Equatable, Codable, Sendable {
         return summedTopLineTokens(for: .descendant)
     }
 
+    /// Costs recorded for this session's own usage, excluding delegated work.
+    var sessionRecordedCostUSD: Double? {
+        guard usageSummary?.unavailableReason == nil else { return nil }
+        return usageEvents.reduce(into: nil as Double?) { total, event in
+            guard event.ownership == .session, event.topLineTokens > 0,
+                  let cost = event.recordedCostUSD, cost.isFinite, cost >= 0 else { return }
+            total = (total ?? 0) + cost
+        }
+    }
+
     private func summedTopLineTokens(for ownership: TelemetryUsageOwnership) -> Int? {
         let owned = usageEvents.filter { $0.ownership == ownership }
         guard !owned.isEmpty else { return nil }

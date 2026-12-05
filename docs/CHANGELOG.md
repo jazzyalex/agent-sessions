@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 - Economics shows costs recorded by OpenCode for the selected filters, separately from API-equivalent estimates.
+- Session info shows the selected session’s recorded cost. The session list shows Recorded cost and API-equivalent columns by default; both can be hidden in Settings → General → Columns.
 
 ## [8.0] - 2026-12-03
 

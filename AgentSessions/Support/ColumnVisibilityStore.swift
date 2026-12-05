@@ -1,7 +1,7 @@
 import Foundation
 import Combine
 
-/// Tracks visibility for Codex-specific table columns and persists preferences.
+/// Tracks visibility for session table columns and persists preferences.
 final class ColumnVisibilityStore: ObservableObject {
     enum Column: CaseIterable {
         case title
@@ -9,6 +9,8 @@ final class ColumnVisibilityStore: ObservableObject {
         case project
         case messages
         case size
+        case recordedCost
+        case apiEquivalentCost
 
         var defaultsKey: String {
             switch self {
@@ -17,6 +19,8 @@ final class ColumnVisibilityStore: ObservableObject {
             case .project: return "ShowProjectColumn"
             case .messages: return "ShowMsgsColumn"
             case .size: return "ShowSizeColumn"
+            case .recordedCost: return "ShowRecordedCostColumn"
+            case .apiEquivalentCost: return "ShowAPIEquivalentCostColumn"
             }
         }
     }
@@ -29,6 +33,8 @@ final class ColumnVisibilityStore: ObservableObject {
     @Published var showProjectColumn: Bool
     @Published var showMsgsColumn: Bool
     @Published var showSizeColumn: Bool
+    @Published var showRecordedCostColumn: Bool
+    @Published var showAPIEquivalentCostColumn: Bool
     @Published private(set) var changeToken: UUID = UUID()
 
     init(defaults: UserDefaults = .standard) {
@@ -39,12 +45,16 @@ final class ColumnVisibilityStore: ObservableObject {
         showProjectColumn = ColumnVisibilityStore.initialValue(for: .project, defaults: defaults, fallback: true)
         showMsgsColumn = ColumnVisibilityStore.initialValue(for: .messages, defaults: defaults, fallback: true)
         showSizeColumn = ColumnVisibilityStore.initialValue(for: .size, defaults: defaults, fallback: true)
+        showRecordedCostColumn = ColumnVisibilityStore.initialValue(for: .recordedCost, defaults: defaults, fallback: true)
+        showAPIEquivalentCostColumn = ColumnVisibilityStore.initialValue(for: .apiEquivalentCost, defaults: defaults, fallback: true)
 
         bind(\.$showTitleColumn, column: .title)
         bind(\.$showModifiedColumn, column: .modified)
         bind(\.$showProjectColumn, column: .project)
         bind(\.$showMsgsColumn, column: .messages)
         bind(\.$showSizeColumn, column: .size)
+        bind(\.$showRecordedCostColumn, column: .recordedCost)
+        bind(\.$showAPIEquivalentCostColumn, column: .apiEquivalentCost)
     }
 
     /// Reset all persisted values back to defaults without removing other preferences.
@@ -54,6 +64,8 @@ final class ColumnVisibilityStore: ObservableObject {
         showProjectColumn = true
         showMsgsColumn = true
         showSizeColumn = true
+        showRecordedCostColumn = true
+        showAPIEquivalentCostColumn = true
         notifyChange()
     }
 
