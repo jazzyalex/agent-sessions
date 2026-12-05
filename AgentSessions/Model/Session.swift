@@ -236,6 +236,8 @@ public struct Session: Identifiable, Equatable, Codable, Sendable {
     public let filePath: String
     public let fileSizeBytes: Int?
     public let eventCount: Int
+    /// Count of stored messages when a source can supply it independently of transcript events.
+    let storedMessageCount: Int?
     public private(set) var events: [SessionEvent]
     /// Immutable event storage gets a new process-local revision at construction/decode.
     /// Copies preserve it; it is deliberately excluded from CodingKeys.
@@ -366,6 +368,7 @@ public struct Session: Identifiable, Equatable, Codable, Sendable {
         self.filePath = filePath
         self.fileSizeBytes = fileSizeBytes
         self.eventCount = eventCount
+        self.storedMessageCount = nil
         self.events = events
         self.hasToolCallEvent = events.contains { $0.kind == .tool_call }
         self.isHousekeeping = isHousekeeping
@@ -399,6 +402,7 @@ public struct Session: Identifiable, Equatable, Codable, Sendable {
                 fileSizeBytes: Int? = nil,
                 eventCount: Int,
                 events: [SessionEvent],
+                storedMessageCount: Int? = nil,
                 cwd: String?,
                 repoName: String?,
                 lightweightTitle: String?,
@@ -425,6 +429,7 @@ public struct Session: Identifiable, Equatable, Codable, Sendable {
         self.filePath = filePath
         self.fileSizeBytes = fileSizeBytes
         self.eventCount = eventCount
+        self.storedMessageCount = storedMessageCount
         self.events = events
         self.hasToolCallEvent = events.contains { $0.kind == .tool_call }
         self.isHousekeeping = isHousekeeping
@@ -457,6 +462,7 @@ public struct Session: Identifiable, Equatable, Codable, Sendable {
         case filePath
         case fileSizeBytes
         case eventCount
+        case storedMessageCount
         case events
         case lightweightCwd
         case lightweightRepoName
@@ -494,6 +500,7 @@ public struct Session: Identifiable, Equatable, Codable, Sendable {
             lhs.filePath == rhs.filePath &&
             lhs.fileSizeBytes == rhs.fileSizeBytes &&
             lhs.eventCount == rhs.eventCount &&
+            lhs.storedMessageCount == rhs.storedMessageCount &&
             lhs.events.count == rhs.events.count &&
             (lhs.events.isEmpty || lhs.contentRevision == rhs.contentRevision) &&
             lhs.isPartiallyHydrated == rhs.isPartiallyHydrated &&
@@ -1218,17 +1225,11 @@ public struct Session: Identifiable, Equatable, Codable, Sendable {
         return count
     }
 
-    // Effective message count: use actual nonMetaCount when events loaded, otherwise eventCount estimate.
-    // This must be stable: loading events should not cause a previously-visible session to disappear under
-    // hide-zero / hide-low filters, so we use the max of estimate and actual.
+    // Sources that count stored messages use that count before and after loading.
+    // Otherwise keep the pre-load estimate as a floor for the visibility filters.
     public var messageCount: Int {
-        let estimate = max(eventCount, 0)
-        let actual = nonMetaCount
-        if events.isEmpty {
-            return estimate
-        } else {
-            return max(estimate, actual)
-        }
+        if let storedMessageCount { return storedMessageCount }
+        return max(eventCount, nonMetaCount)
     }
 
     // Sort helper for agent/source column

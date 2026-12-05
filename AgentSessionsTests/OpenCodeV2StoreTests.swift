@@ -85,6 +85,28 @@ final class OpenCodeV2StoreTests: XCTestCase {
 
     // MARK: - Transcript
 
+    func testStoredMessageCountsSurviveTranscriptLoading() throws {
+        try createV1Tables()
+        try createV2Tables()
+        try insertV1OnlySession()
+        try insertNativeV2Session()
+        try exec("""
+        INSERT INTO part VALUES ('prt_extra', 'msg_v1_only', 'ses_v1_only', 501, 501,
+            '{"type":"text","text":"second part of the same message"}');
+        """)
+
+        let listed = OpenCodeSqliteReader.listSessions(customRoot: dbURL.path)
+        for (id, expectedCount) in [("ses_v1_only", 1), ("ses_native", 4)] {
+            let lightweight = try XCTUnwrap(listed.first { $0.id == id })
+            let loaded = try XCTUnwrap(OpenCodeSqliteReader.loadFullSession(customRoot: dbURL.path, sessionID: id))
+
+            XCTAssertGreaterThan(loaded.nonMetaCount, expectedCount, "the fixture must expand messages into more events")
+            XCTAssertEqual(lightweight.messageCount, expectedCount)
+            XCTAssertEqual(loaded.messageCount, expectedCount)
+            XCTAssertEqual(SearchCoordinator.searchRow(loaded).messageCount, expectedCount)
+        }
+    }
+
     func testFullSessionBuildsTranscriptFromSessionMessageRows() throws {
         try createV2Tables()
         try insertNativeV2Session()

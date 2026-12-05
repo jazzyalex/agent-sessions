@@ -1084,6 +1084,7 @@ struct OpenCodeSqliteReader {
                 fileSizeBytes: nil,
                 eventCount: msgCount,
                 events: [],
+                storedMessageCount: msgCount,
                 cwd: directory.isEmpty ? nil : directory,
                 repoName: nil,
                 lightweightTitle: sessionTitle,
@@ -1250,8 +1251,12 @@ struct OpenCodeSqliteReader {
         var events: [SessionEvent] = []
         var modelID: String? = storedModelID
         var commandCount = 0
+        var storedMessageCount = 0
 
-        while sqlite3_step(msgStmt) == SQLITE_ROW {
+        var step = sqlite3_step(msgStmt)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(msgStmt) }
+            storedMessageCount += 1
             let msgID = text(msgStmt, 0)
             let msgTimeMs = sqlite3_column_int64(msgStmt, 1)
             guard let dataStr = sqlite3_column_text(msgStmt, 2).map({ String(cString: $0) }) else { continue }
@@ -1279,6 +1284,7 @@ struct OpenCodeSqliteReader {
                                 events: &events,
                                 commandCount: &commandCount)
         }
+        guard step == SQLITE_DONE else { return nil }
 
         return buildFullSession(id: id,
                                 title: title,
@@ -1288,6 +1294,7 @@ struct OpenCodeSqliteReader {
                                 parentID: parentID,
                                 modelID: modelID,
                                 events: events,
+                                storedMessageCount: storedMessageCount,
                                 commandCount: commandCount,
                                 dbPath: dbPath)
     }
@@ -1386,6 +1393,7 @@ struct OpenCodeSqliteReader {
                                          parentID: String?,
                                          modelID: String?,
                                          events: [SessionEvent],
+                                         storedMessageCount: Int,
                                          commandCount: Int,
                                          dbPath: String) -> Session {
         let startDate = timeCreated > 0 ? Date(timeIntervalSince1970: Double(timeCreated) / 1000.0) : nil
@@ -1410,6 +1418,7 @@ struct OpenCodeSqliteReader {
             fileSizeBytes: nil,
             eventCount: nonMetaCount,
             events: events,
+            storedMessageCount: storedMessageCount,
             cwd: directory.isEmpty ? nil : directory,
             repoName: nil,
             lightweightTitle: sessionTitle,
@@ -1618,6 +1627,7 @@ struct OpenCodeSqliteReader {
                     fileSizeBytes: nil,
                     eventCount: meta.count,
                     events: [],
+                    storedMessageCount: meta.count,
                     cwd: row.directory.isEmpty ? nil : row.directory,
                     repoName: nil,
                     lightweightTitle: OpenCodeSessionParser.effectiveSessionTitle(
@@ -1695,8 +1705,12 @@ struct OpenCodeSqliteReader {
         }
         var events: [SessionEvent] = []
         var commandCount = 0
+        var storedMessageCount = 0
         for row in scan.rows {
             guard !Task.isCancelled else { return nil }
+            if OpenCodeV2MessageAdapter.conversationTypes.contains(row.type) {
+                storedMessageCount += 1
+            }
             var partStep = SQLITE_DONE
             if let partStatement, row.type == "assistant" {
                 sqlite3_reset(partStatement)
@@ -1743,6 +1757,7 @@ struct OpenCodeSqliteReader {
                                 parentID: session.parentID,
                                 modelID: session.modelID,
                                 events: events,
+                                storedMessageCount: storedMessageCount,
                                 commandCount: commandCount,
                                 dbPath: dbPath)
     }

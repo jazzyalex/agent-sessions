@@ -9,6 +9,10 @@ All notable changes to this project will be documented in this file.
 - OpenCode live-status indicators use the saved session ID for SQLite sessions, reducing file lookups while browsing the session list.
 - Search indexing prepares session file references off the main thread and avoids scheduling a retry while the current pass is still running.
 
+### Bug Fixes
+
+- The Msgs column keeps the stored message count for SQLite-backed OpenCode sessions when you open or switch threads.
+
 ## [8.0] - 2026-12-03
 
 ### Highlights
