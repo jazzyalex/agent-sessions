@@ -299,6 +299,25 @@ final class OpenCodeV2StoreTests: XCTestCase {
         XCTAssertEqual(telemetry.currentConfiguration?.modelProvenance, .sessionMetadata)
     }
 
+    func testRecordedRequestCostSurvivesRepricingAndPreservesZero() async throws {
+        try createV2Tables()
+        try insertNativeV2Session()
+        try exec("""
+        UPDATE session_message SET data = json_set(data, '$.cost', 0.125) WHERE id = 'msg_native_a1';
+        """)
+        let engine = SessionTelemetryEngine(priceTable: RunwayPriceTable(loadBundled: true, readCache: false))
+        let session = selected("ses_native")
+
+        let withZero = await engine.telemetry(for: session)
+        XCTAssertEqual(try XCTUnwrap(withZero).usageEvents.map(\.recordedCostUSD), [0.125, 0])
+
+        try exec("""
+        UPDATE session_message SET data = json_remove(data, '$.cost') WHERE id = 'msg_native_a2';
+        """)
+        let withMissingCost = await engine.telemetry(for: session)
+        XCTAssertEqual(try XCTUnwrap(withMissingCost).usageEvents.map(\.recordedCostUSD), [0.125, nil])
+    }
+
     func testRevisionChangesWhenASessionMessageRowChanges() async throws {
         try createV2Tables()
         try insertNativeV2Session()

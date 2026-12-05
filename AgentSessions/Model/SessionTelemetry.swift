@@ -244,6 +244,9 @@ public struct TelemetryUsageEvent: Equatable, Codable, Sendable {
     /// bound on any one request and prices at base rates when it is at or below the
     /// threshold (spec §6.1).
     public let contextInputTokens: Int?
+    /// Cost recorded by the source, independent of Agent Sessions' price table.
+    /// A recorded zero is distinct from a missing cost.
+    public let recordedCostUSD: Double?
     /// API-equivalent cost under the stamped price-table identity.
     /// nil means unpriced or not yet priced; consult the session cost reasons.
     public let apiEquivalentUSD: Double?
@@ -263,7 +266,7 @@ public struct TelemetryUsageEvent: Equatable, Codable, Sendable {
                 freshInputTokens: Int, cacheReadTokens: Int,
                 cacheWrite5mTokens: Int, cacheWrite1hTokens: Int,
                 outputTokens: Int, reasoningOutputTokens: Int = 0,
-                contextInputTokens: Int?, apiEquivalentUSD: Double? = nil,
+                contextInputTokens: Int?, recordedCostUSD: Double? = nil, apiEquivalentUSD: Double? = nil,
                 priceTableRevision: Int? = nil, priceTableUpdated: String? = nil,
                 priceManifestFingerprint: String? = nil, completedAt: Date? = nil) {
         self.recordID = recordID
@@ -282,6 +285,7 @@ public struct TelemetryUsageEvent: Equatable, Codable, Sendable {
         self.outputTokens = outputTokens
         self.reasoningOutputTokens = reasoningOutputTokens
         self.contextInputTokens = contextInputTokens
+        self.recordedCostUSD = recordedCostUSD
         self.apiEquivalentUSD = apiEquivalentUSD
         self.priceTableRevision = priceTableRevision
         self.priceTableUpdated = priceTableUpdated
@@ -302,7 +306,8 @@ public struct TelemetryUsageEvent: Equatable, Codable, Sendable {
                             freshInputTokens: freshInputTokens, cacheReadTokens: cacheReadTokens,
                             cacheWrite5mTokens: cacheWrite5mTokens, cacheWrite1hTokens: cacheWrite1hTokens,
                             outputTokens: outputTokens, reasoningOutputTokens: reasoningOutputTokens,
-                            contextInputTokens: contextInputTokens, apiEquivalentUSD: usd,
+                            contextInputTokens: contextInputTokens, recordedCostUSD: recordedCostUSD,
+                            apiEquivalentUSD: usd,
                             priceTableRevision: revision, priceTableUpdated: updated,
                             priceManifestFingerprint: manifestFingerprint, completedAt: completedAt)
     }
@@ -480,7 +485,7 @@ public struct TelemetryWeeklyQuotaEstimate: Equatable, Codable, Sendable {
 /// an already-running child's history.
 public struct SessionTelemetry: Equatable, Codable, Sendable {
     /// Bump when accumulator semantics change; caches key on it.
-    public static let parserVersion = 16
+    public static let parserVersion = 17
 
     public let source: SessionSource
     public let initialConfiguration: SessionConfiguration?
@@ -501,6 +506,16 @@ public struct SessionTelemetry: Equatable, Codable, Sendable {
     public var descendantTopLineTokens: Int? {
         guard usageSummary?.unavailableReason == nil else { return nil }
         return summedTopLineTokens(for: .descendant)
+    }
+
+    /// Costs recorded for this session's own usage, excluding delegated work.
+    var sessionRecordedCostUSD: Double? {
+        guard usageSummary?.unavailableReason == nil else { return nil }
+        return usageEvents.reduce(into: nil as Double?) { total, event in
+            guard event.ownership == .session, event.topLineTokens > 0,
+                  let cost = event.recordedCostUSD, cost.isFinite, cost >= 0 else { return }
+            total = (total ?? 0) + cost
+        }
     }
 
     private func summedTopLineTokens(for ownership: TelemetryUsageOwnership) -> Int? {

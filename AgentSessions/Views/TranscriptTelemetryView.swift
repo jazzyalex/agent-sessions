@@ -198,6 +198,11 @@ enum TranscriptTelemetryPresentation {
 
     // MARK: - Displayable values
 
+    static func formattedCostUSD(_ dollars: Double, locale: Locale) -> String {
+        dollars.formatted(.currency(code: "USD")
+            .precision(.fractionLength(dollars > 0 && dollars < 0.01 ? 4 : 2)).locale(locale))
+    }
+
     static func costValue(_ telemetry: SessionTelemetry,
                           capability: TelemetryCapability? = nil,
                           locale: Locale = .current) -> Value {
@@ -208,12 +213,7 @@ enum TranscriptTelemetryPresentation {
             return .absent(localized("Pricing unavailable: \(reason)", locale: locale))
         }
         if let dollars = telemetry.costEstimate?.apiEquivalentUSD {
-            let text: String
-            if dollars > 0 && dollars < 0.01 {
-                text = dollars.formatted(.currency(code: "USD").precision(.fractionLength(4)).locale(locale))
-            } else {
-                text = dollars.formatted(.currency(code: "USD").precision(.fractionLength(2)).locale(locale))
-            }
+            let text = formattedCostUSD(dollars, locale: locale)
             var help = localized(
                 "Estimated API price at published rates: \(dollars.formatted(.number.precision(.fractionLength(4)).locale(locale))) USD. Reference value, not a subscription charge.",
                 locale: locale)
@@ -827,20 +827,33 @@ struct TranscriptTelemetryView: View {
             telemetry,
             capability: SessionSourceRegistry.descriptor(for: telemetry.source).telemetry.cost,
             locale: locale)
+        let recordedCost = telemetry.sessionRecordedCostUSD.map { dollars in
+            TranscriptTelemetryPresentation.Value(
+                text: TranscriptTelemetryPresentation.formattedCostUSD(dollars, locale: locale),
+                help: String(localized: "From available usage records", locale: locale))
+        }
+        let primaryCost = recordedCost ?? cost
         let tokens = TranscriptTelemetryPresentation.tokensValue(telemetry, locale: locale)
         let share = TranscriptTelemetryPresentation.tokenShare(telemetry)
         let requests = telemetry.usageEvents.filter { $0.ownership == .session }.count
         return VStack(alignment: .leading, spacing: LayoutTokens.sm) {
             HStack(alignment: .firstTextBaseline, spacing: LayoutTokens.sm) {
-                Text(verbatim: cost.text)
+                Text(verbatim: primaryCost.text)
                     .font(SessionInfoType.hero)
                     .monospacedDigit()
-                    .foregroundStyle(cost.text == "—" ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-                Text("API-equivalent")
-                    .font(SessionInfoType.row)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(primaryCost.text == "—" ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                Group {
+                    if recordedCost != nil { Text("Recorded cost") }
+                    else { Text("API-equivalent") }
+                }
+                .font(SessionInfoType.row)
+                .foregroundStyle(.secondary)
             }
-            .help(cost.help)
+            .help(primaryCost.help)
+
+            if recordedCost != nil {
+                SessionInfoRow(label: "API-equivalent", value: cost)
+            }
 
             HStack(alignment: .firstTextBaseline) {
                 HStack(spacing: LayoutTokens.xs) {

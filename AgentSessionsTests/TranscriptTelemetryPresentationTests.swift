@@ -246,9 +246,9 @@ final class TranscriptTelemetryPresentationTests: XCTestCase {
             costEstimate: nil)
 
         XCTAssertEqual(TranscriptTelemetryPresentation.tokens(telemetry), 4_242)
-        XCTAssertEqual(TranscriptTelemetryPresentation.tokensValue(telemetry).text, "4,242")
-        XCTAssertTrue(TranscriptTelemetryPresentation.tokensValue(telemetry).help.contains(
-            "component breakdown is unavailable"))
+        let value = TranscriptTelemetryPresentation.tokensValue(telemetry, locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(value.text, "4,242")
+        XCTAssertTrue(value.help.contains("component breakdown is unavailable"))
         let activity = TranscriptTelemetryPresentation.activity(telemetry, blocks: [block(0, record: 1)])
         XCTAssertEqual(activity.requests, 0)
         XCTAssertTrue(activity.usageUnavailableReason?.contains("Request-level usage is unavailable") == true)
@@ -755,7 +755,7 @@ final class TranscriptTelemetryPresentationTests: XCTestCase {
         let value = TranscriptTelemetryPresentation.costValue(costOnlyTelemetry(
             TelemetryCostEstimate(apiEquivalentUSD: 12.3655, unpricedModels: [],
                                   missingPriceComponents: [], priceTableUpdated: "2026-09-10",
-                                  priceTableRevision: 7)))
+                                  priceTableRevision: 7)), locale: Locale(identifier: "en_US"))
         XCTAssertEqual(value.text, "$12.37")
         XCTAssertTrue(value.help.contains("12.3655"))
     }

@@ -92,6 +92,13 @@ struct EconomicsAnalyticsView: View {
 
     private var summaryCards: some View {
         HStack(spacing: AnalyticsDesign.metricsCardSpacing) {
+            if let recordedCost = snapshot.recordedCostUSD {
+                summaryCard(
+                    title: "Recorded cost",
+                    value: Self.currency(recordedCost),
+                    detail: "From available usage records"
+                )
+            }
             summaryCard(
                 title: "API-equivalent value",
                 value: snapshot.pricedAPIEquivalentUSD.map(Self.currency),
@@ -352,6 +359,14 @@ struct EconomicsAnalyticsView: View {
                     "Weekly quota estimate",
                     value: row.weeklyQuotaPercentPoints.map(Self.percentPoints),
                     detail: "\(row.quotaObservationCount) of \(row.observationCount) records covered"
+                )
+            }
+
+            if let recordedCost = row.recordedCostUSD {
+                detailMetric(
+                    "Recorded cost",
+                    value: Self.currency(recordedCost),
+                    detail: "From available usage records"
                 )
             }
 

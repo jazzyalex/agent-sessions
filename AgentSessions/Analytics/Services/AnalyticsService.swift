@@ -527,7 +527,8 @@ final class AnalyticsService: ObservableObject {
                     apiEquivalentUSD: api,
                     weeklyQuotaPercentPoints: quotaPercentPoints,
                     apiTimedSeconds: interval?.seconds,
-                    quotaTimedSeconds: quotaTimedSeconds
+                    quotaTimedSeconds: quotaTimedSeconds,
+                    recordedCostUSD: event.recordedCostUSD
                 )
             }
         }

@@ -36,6 +36,37 @@ final class EconomicsSnapshotBuilderTests: XCTestCase {
         XCTAssertEqual(snapshot(price: 0).pricedAPIEquivalentUSD, 0)
     }
 
+    func testRecordedCostsAreFilteredAndIndependentOfCatalogPrices() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let start = now.addingTimeInterval(-3600)
+        let openCode = EconomicsConfigurationKey(source: .opencode, model: "gpt-6.2-sol", effort: "high")
+        let otherSource = EconomicsConfigurationKey(source: .claude, model: "opus", effort: "medium")
+        let missing = EconomicsConfigurationKey(source: .opencode, model: "unknown", effort: "")
+        let snapshot = EconomicsSnapshotBuilder.build(
+            observations: [
+                observation("a", openCode, start, api: nil, quota: nil, active: nil, recordedCostUSD: 1.25),
+                observation("a", openCode, start, api: nil, quota: nil, active: nil, recordedCostUSD: 0.75),
+                observation("a", openCode, start.addingTimeInterval(-1),
+                            api: nil, quota: nil, active: nil, recordedCostUSD: 9),
+                observation("b", otherSource, start, api: 4, quota: nil, active: nil, recordedCostUSD: 0),
+                observation("c", missing, start, api: nil, quota: nil, active: nil)
+            ],
+            current: EconomicsPeriod(start: start, end: now),
+            previous: nil,
+            now: now,
+            calendar: calendar,
+            eligibleSessions: 3,
+            analyzedSessions: 3
+        )
+
+        XCTAssertEqual(snapshot.recordedCostUSD, 2)
+        XCTAssertEqual(snapshot.pricedAPIEquivalentUSD, 4)
+        XCTAssertEqual(snapshot.coverage.pricedObservations, 1)
+        XCTAssertEqual(snapshot.rows.first { $0.configuration == openCode }?.recordedCostUSD, 2)
+        XCTAssertEqual(snapshot.rows.first { $0.configuration == otherSource }?.recordedCostUSD, 0)
+        XCTAssertNil(snapshot.rows.first { $0.configuration == missing }?.recordedCostUSD)
+    }
+
     func testUnknownModelsDoNotOfferEffortComparison() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let rows = EconomicsSnapshotBuilder.build(
@@ -605,7 +636,8 @@ final class EconomicsSnapshotBuilderTests: XCTestCase {
         _ date: Date?,
         api: Double?,
         quota: Double?,
-        active: TimeInterval?
+        active: TimeInterval?,
+        recordedCostUSD: Double? = nil
     ) -> EconomicsObservation {
         EconomicsObservation(
             sessionID: sessionID,
@@ -614,7 +646,8 @@ final class EconomicsSnapshotBuilderTests: XCTestCase {
             apiEquivalentUSD: api,
             weeklyQuotaPercentPoints: quota,
             apiTimedSeconds: active,
-            quotaTimedSeconds: active
+            quotaTimedSeconds: active,
+            recordedCostUSD: recordedCostUSD
         )
     }
 

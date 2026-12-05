@@ -38,6 +38,7 @@ private struct OpenCodeTelemetryUsageRow {
     let tokens: [String: Any]
     let usageFamily: String
     var completedAt: Date? = nil
+    var recordedCostUSD: Double? = nil
 }
 
 private struct OpenCodeTelemetryRows<Row> {
@@ -250,7 +251,8 @@ struct OpenCodeSqliteReader {
                 reasoningEffort: reasoningEffort(from: part.object) ?? message?.reasoningEffort,
                 tokens: tokens,
                 usageFamily: "opencode.step-finish.tokens",
-                completedAt: completionDate(of: part)))
+                completedAt: completionDate(of: part),
+                recordedCostUSD: recordedCost(from: part.object)))
         }
         // v2 assistant rows carry their usage directly; the adapter turns each
         // into a step-finish row, so v2 behaves like a database with parts.
@@ -288,7 +290,8 @@ struct OpenCodeSqliteReader {
                     model: message.model,
                     reasoningEffort: message.reasoningEffort,
                     tokens: tokens,
-                    usageFamily: "opencode.message.tokens")
+                    usageFamily: "opencode.message.tokens",
+                    recordedCostUSD: recordedCost(from: message.object))
             }
         } else {
             // A modern database has a part table, but without a usable
@@ -538,6 +541,7 @@ struct OpenCodeSqliteReader {
                 outputTokens: output,
                 reasoningOutputTokens: reasoning,
                 contextInputTokens: contextInput,
+                recordedCostUSD: row.recordedCostUSD,
                 completedAt: row.completedAt))
 
             let key = SliceKey(model: model, reasoningEffort: row.reasoningEffort, speed: speed)
@@ -705,6 +709,13 @@ struct OpenCodeSqliteReader {
 
     private static func dateFromMillis(_ value: Int64) -> Date? {
         value > 0 ? Date(timeIntervalSince1970: Double(value) / 1000.0) : nil
+    }
+
+    private static func recordedCost(from object: [String: Any]) -> Double? {
+        guard let number = object["cost"] as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let cost = number.doubleValue
+        return cost.isFinite && cost >= 0 ? cost : nil
     }
 
     /// A JSON completion value as a positive whole epoch-millisecond count, or nil.
