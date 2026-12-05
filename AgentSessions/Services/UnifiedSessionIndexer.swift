@@ -2426,8 +2426,10 @@ final class UnifiedSessionIndexer: ObservableObject {
     private static func performSearchIngestOnce(source: SessionSource,
                                                 service: SearchIngestService,
                                                 providerHandle: ProviderHandle) async {
-        let input = await MainActor.run { () -> ([SearchIngestService.FileRef], SearchIngestService.IdentitySnapshot?, SearchIngestService.LivePathAuthority) in
-            let files = searchFileRefs(for: providerHandle.currentSessions())
+        // Capture the provider's published state together, then resolve file references on
+        // the utility task. Reference construction can open and stat every session path.
+        let (sessions, identitySnapshot, livePathAuthority) = await MainActor.run {
+            () -> ([Session], SearchIngestService.IdentitySnapshot?, SearchIngestService.LivePathAuthority) in
             let liveAuthority: SearchIngestService.LivePathAuthority
             if providerHandle.searchLivePathSnapshots.isApplicable {
                 if let snapshot = providerHandle.searchLivePathSnapshots.current() {
@@ -2438,11 +2440,10 @@ final class UnifiedSessionIndexer: ObservableObject {
             } else {
                 liveAuthority = .notApplicable
             }
-            return (files, providerHandle.searchIdentitySnapshots.current(), liveAuthority)
+            return (providerHandle.currentSessions(), providerHandle.searchIdentitySnapshots.current(), liveAuthority)
         }
-        let files = input.0
-        let identitySnapshot = input.1
-        let livePathAuthority = input.2
+        guard !Task.isCancelled else { return }
+        let files = searchFileRefs(for: sessions)
         // Identity-backed and path-backed sources must run even with no current
         // sessions so the ingest service can remove the final archived/deleted
         // database identity or the last live path. Ordinary file sources with no

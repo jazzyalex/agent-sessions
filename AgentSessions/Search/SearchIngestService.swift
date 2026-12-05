@@ -230,14 +230,14 @@ actor SearchIngestService {
         let revisionsByPath: [String: SearchSourceRevision.File]
     }
     private var incompleteJSONLBySource: [SessionSource: IncompleteJSONLState] = [:]
-    /// Sources whose last pass was cancelled or hit a time-dependent/transient
-    /// failure. The provider fingerprint can remain unchanged while a quiet or
-    /// cooldown gate expires, so the monitor must not suppress the next pass.
-    private struct RetryObligation {
-        /// nil means retry on the next monitor pass.
-        let notBefore: Date?
+    /// The provider fingerprint can remain unchanged while a quiet or cooldown
+    /// gate expires. Remember when retries are due, without asking the monitor
+    /// to retry a pass that is still running.
+    private enum RetryState {
+        case running
+        case pending(notBefore: Date?)
     }
-    private var retryObligationBySource: [SessionSource: RetryObligation] = [:]
+    private var retryStateBySource: [SessionSource: RetryState] = [:]
 
     /// Test-only observability: incremented each time the aggregate early-out fires
     /// (i.e. `ingest` returned after the cheap generation check but before touching
@@ -256,17 +256,18 @@ actor SearchIngestService {
     }
 
     func requiresRetry(for source: SessionSource) -> Bool {
-        retryObligationBySource[source] != nil
+        if case .pending = retryStateBySource[source] { return true }
+        return false
     }
 
     func retryIsDue(for source: SessionSource, now: Date = Date()) -> Bool {
-        guard let obligation = retryObligationBySource[source] else { return false }
-        return obligation.notBefore.map { now >= $0 } ?? true
+        guard case .pending(let notBefore) = retryStateBySource[source] else { return false }
+        return notBefore.map { now >= $0 } ?? true
     }
 
 #if DEBUG
     func setRetryObligationForTesting(for source: SessionSource, notBefore: Date?) {
-        retryObligationBySource[source] = RetryObligation(notBefore: notBefore)
+        retryStateBySource[source] = .pending(notBefore: notBefore)
     }
 #endif
 
@@ -311,9 +312,14 @@ actor SearchIngestService {
                 livePathAuthority: LivePathAuthority = .notApplicable) async throws -> Progress {
         let sourceRaw = source.rawValue
         let descriptor = source.descriptor
-        // A thrown or cancelled pass leaves this obligation in place. Only the
-        // completed paths below may clear it.
-        retryObligationBySource[source] = RetryObligation(notBefore: nil)
+        // The coordinator admits one pass per source. Only an exit before the pass
+        // determines its outcome (for example cancellation) needs an immediate retry.
+        retryStateBySource[source] = .running
+        defer {
+            if case .running = retryStateBySource[source] {
+                retryStateBySource[source] = .pending(notBefore: nil)
+            }
+        }
         var preflightRetryRequired = false
 
         // The scan marker and external image-cache invalidations have separate
@@ -394,7 +400,7 @@ actor SearchIngestService {
            lastClean.dbGeneration == dbGenerationAtStart,
            lastClean.aggregate == incomingAggregate {
             earlyOutHitCountForTesting += 1
-            retryObligationBySource[source] = nil
+            retryStateBySource[source] = nil
             return Progress(processed: 0, total: files.count, skipped: files.count)
         }
 
@@ -795,11 +801,11 @@ actor SearchIngestService {
             lastCleanAggregateBySource[sourceRaw] = nil
         }
         if hadRetryableFailure {
-            retryObligationBySource[source] = RetryObligation(
+            retryStateBySource[source] = .pending(
                 notBefore: retryImmediately ? nil : earliestRetryDate
             )
         } else {
-            retryObligationBySource[source] = nil
+            retryStateBySource[source] = nil
         }
 
         return Progress(processed: processed, total: total, skipped: skipped,
