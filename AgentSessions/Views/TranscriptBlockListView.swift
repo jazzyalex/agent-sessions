@@ -1290,24 +1290,24 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     // MARK: Load-older on near-top scroll (Task 7)
 
-    /// When the viewport top is within 2 viewport-heights of content top AND the
-    /// window doesn't already cover block 0, schedule a debounced extension.
+    /// Fetch shortly before the reader reaches the top. The initial window
+    /// has a 20% buffer, so opening at the bottom does not request older rows.
+    private var isNearTopForLoadOlder: Bool {
+        guard let visible = scroll?.contentView.bounds, visible.height > 0 else { return false }
+        return visible.minY <= visible.height * 0.1
+    }
+
     private func maybeScheduleLoadOlder() {
         guard FeatureFlags.transcriptWindowNearTopLoadOlder else { return }
         guard !isPrependInFlight else { return }
         guard let range = loadedBlockRange, range.lowerBound > 0 else { return }
-        guard let scroll = scroll else { return }
-
-        let visible = scroll.contentView.bounds
-        // Distance from the current viewport top to the very top of content.
-        let distanceToTop = max(0, visible.origin.y)
-        let threshold = visible.height * 2
-        guard distanceToTop <= threshold else { return }
+        guard isNearTopForLoadOlder else { return }
 
         loadOlderDebounceToken &+= 1
         let token = loadOlderDebounceToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            guard let self, self.loadOlderDebounceToken == token else { return }
+            guard let self, self.loadOlderDebounceToken == token,
+                  self.isNearTopForLoadOlder else { return }
             self.performLoadOlder()
         }
     }
@@ -1735,7 +1735,8 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         // block — that keeps prepended history loaded while still following the
         // tail. Only a nil window (first apply / post-session-switch) seeds fresh
         // from the tail.
-        if loadedBlockRange == nil {
+        let isOpeningWindow = loadedBlockRange == nil
+        if isOpeningWindow {
             loadedBlockRange = Self.tailWindowRange(totalBlocks: totalBlockCount)
         } else if totalBlockCount != self.totalBlockCount {
             loadedBlockRange = Self.extendedTailRange(existing: loadedBlockRange,
@@ -1743,15 +1744,19 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         }
         self.totalBlockCount = totalBlockCount
 
-        let windowed = Self.slice(allBlocks, to: loadedBlockRange)
-        let newRows = rowsWithTelemetry(from: windowed)
-
         // Font change forces a full re-measure + re-render of bodies. The
         // RenderKey embeds fontBucket so stale entries would already miss, but
         // clear to bound memory (old-size renders are now dead).
         if fontChanged {
             heightCache.removeAll(keepingCapacity: true)
             renderedBodyCache.removeAll()
+        }
+
+        var newRows = rowsWithTelemetry(from: Self.slice(allBlocks, to: loadedBlockRange))
+        if isOpeningWindow, FeatureFlags.transcriptWindowedBuild, let range = loadedBlockRange,
+           let lower = openingWindowLowerBound(rows: newRows, in: range), lower > range.lowerBound {
+            loadedBlockRange = lower...range.upperBound
+            newRows = rowsWithTelemetry(from: Self.slice(allBlocks, to: loadedBlockRange))
         }
 
         // Follow-tail stickiness. Refresh the sticky flag from a live measurement
@@ -1829,7 +1834,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         case .wholesale:
             // Wholesale reorder/replacement invalidates every selection ordinal.
             clearCrossBlockSelection()
-            let anchor = captureScrollAnchor()
+            let anchor = sticky ? nil : captureScrollAnchor()
             rows = newRows
             table.reloadData()
             if sticky {
@@ -1894,6 +1899,30 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     // MARK: Window helpers
 
+    /// Find a tail that fills the viewport plus a small scroll buffer. Use the same
+    /// cached measurements AppKit will ask for, but don't start rendering expanded
+    /// tool bodies just to size the window; their first action line is a lower bound.
+    private func openingWindowLowerBound(rows: [BlockRowModel], in range: ClosedRange<Int>) -> Int? {
+        guard let viewport = scroll?.contentView.bounds, viewport.height > 0 else { return nil }
+        let width = currentBodyWidth()
+        guard width > 1 else { return nil }
+
+        let targetHeight = viewport.height * 1.2
+        var coveredHeight: CGFloat = 0
+        for row in rows.reversed() {
+            if coveredHeight < targetHeight {
+                let gaps = Self.rowGaps(for: row)
+                let cardHeight = row.isToolRow ? ToolRowMetrics.lineHeight : measuredHeight(for: row, width: width)
+                coveredHeight += cardHeight + gaps.top + gaps.bottom
+            }
+            // End at a message boundary so we don't cut through a tool group.
+            if coveredHeight >= targetHeight, !row.isToolRow, range.contains(row.anchorBlockIndex) {
+                return row.anchorBlockIndex
+            }
+        }
+        return nil
+    }
+
     private static func tailWindowRange(totalBlocks: Int) -> ClosedRange<Int>? {
         guard totalBlocks > 0 else { return nil }
         guard FeatureFlags.transcriptWindowedBuild,
@@ -1903,13 +1932,13 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         // lastWindow is never empty for totalBlocks > 0 (TranscriptWindow contract),
         // so no isEmpty guard is needed here.
         let window = TranscriptWindow.lastWindow(totalBlocks: totalBlocks,
-                                                 blockTarget: FeatureFlags.transcriptWindowBlockTarget)
+                                                  blockTarget: FeatureFlags.transcriptWindowBlockTarget)
         return window.lowerBlock...window.upperBlock
     }
 
     /// On a live append, keep whatever lower bound the user has scroll-widened to
     /// and just extend the upper bound to the new last block. This preserves
-    /// prepended history instead of collapsing back to the last-400 tail window
+    /// prepended history instead of collapsing back to the initial tail window
     /// (which would force a wholesale reload and lose the reader's context).
     /// Pure so it can be reasoned about / tested.
     static func extendedTailRange(existing: ClosedRange<Int>?,

@@ -502,6 +502,181 @@ private let transcriptTraceRequested =
     ProcessInfo.processInfo.environment["AGENTSESSIONS_TRACE_TRANSCRIPT"] == "1"
 #endif
 
+private struct TranscriptRoleFilterBar: View, Equatable {
+    let activeRoles: Set<TranscriptRoleFilter>
+    let jumpableRoles: Set<TranscriptRoleFilter>
+    let errorCount: Int
+    let hiddenToolCount: Int
+    let locale: Locale
+    let onToggle: (TranscriptRoleFilter) -> Void
+    let onJump: (TranscriptRoleFilter, Int) -> Void
+
+    @State private var hoveredRole: TranscriptRoleFilter? = nil
+
+    // Narrow toolbars first drop the hover chevrons, then the visible labels.
+    private enum Density { case regular, compact, minimal }
+
+    private struct HelpKey: Hashable {
+        let role: TranscriptRoleFilter
+        let activeRoles: Set<TranscriptRoleFilter>
+        let locale: Locale
+    }
+
+    // All width variants and windows can share this text: it describes the filter action,
+    // which stays the same as transcripts and their counts change.
+    private static let helpCache = LRUCache<HelpKey, String>(maxEntries: 64)
+
+    static func == (lhs: TranscriptRoleFilterBar, rhs: TranscriptRoleFilterBar) -> Bool {
+        // The callbacks act on the enclosing view's filter and jump state.
+        // They do not capture a selected session or any of its content.
+        lhs.activeRoles == rhs.activeRoles
+            && lhs.jumpableRoles == rhs.jumpableRoles
+            && lhs.errorCount == rhs.errorCount
+            && lhs.hiddenToolCount == rhs.hiddenToolCount
+            && lhs.locale == rhs.locale
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            chipRow(density: .regular)
+            chipRow(density: .compact)
+            chipRow(density: .minimal)
+        }
+    }
+
+    private func chipRow(density: Density) -> some View {
+        HStack(alignment: .center, spacing: density == .regular ? 10 : 4) {
+            ForEach(TranscriptRoleFilter.allCases, id: \.self) { role in
+                chip(role, density: density)
+            }
+        }
+    }
+
+    private func chip(_ role: TranscriptRoleFilter, density: Density) -> some View {
+        let isOn = activeRoles.contains(role)
+        let navEnabled = jumpableRoles.contains(role)
+        let label = label(for: role)
+        let accent = accent(for: role)
+        // Show an error count, and show how many tool calls are hidden when Tools is off.
+        let count = role == .errors ? errorCount : (role == .tools ? hiddenToolCount : 0)
+        let showsNav = navEnabled && hoveredRole == role
+        return HStack(spacing: 3) {
+            Button(action: { onToggle(role) }) {
+                HStack(spacing: density == .minimal ? 4 : 6) {
+                    Circle()
+                        .fill(accent.opacity(isOn ? 1.0 : 0.3))
+                        .frame(width: 9, height: 9)
+                    if density != .minimal {
+                        Text(label)
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(isOn ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                    }
+                    if count > 0 {
+                        Text("\(count)")
+                            .font(.system(size: 11, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(role == .tools ? Color.secondary : accent)
+                    }
+                }
+                .padding(.horizontal, density == .regular ? 10 : 7)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isOn ? Color.secondary.opacity(0.12) : Color.clear)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .help(chipHelp(for: role, label: label, isOn: isOn))
+            .accessibilityLabel(label)
+
+            if density == .regular {
+                // Reserve width even when hidden so hovering doesn't shift the chips.
+                HStack(spacing: 1) {
+                    jumpChevron("chevron.up", role: role, direction: -1,
+                                enabled: navEnabled, help: "Previous \(label)")
+                    jumpChevron("chevron.down", role: role, direction: 1,
+                                enabled: navEnabled, help: "Next \(label)")
+                }
+                .opacity(showsNav ? 1 : 0)
+                .allowsHitTesting(showsNav)
+                .accessibilityHidden(!showsNav)
+            }
+        }
+        .onHover { hovering in
+            if hovering {
+                hoveredRole = role
+            } else if hoveredRole == role {
+                hoveredRole = nil
+            }
+        }
+    }
+
+    private func jumpChevron(_ system: String, role: TranscriptRoleFilter,
+                             direction: Int, enabled: Bool, help: String) -> some View {
+        Button(action: { onJump(role, direction) }) {
+            Image(systemName: system)
+                .font(.system(size: 9, weight: .semibold))
+                .frame(width: 14, height: 11)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(enabled ? Color.secondary : Color.secondary.opacity(0.3))
+        .disabled(!enabled)
+        .help(help)
+    }
+
+    private func label(for role: TranscriptRoleFilter) -> String {
+        switch role {
+        case .user: return "User"
+        case .assistant: return "Agent"
+        case .tools: return "Tools"
+        case .errors: return "Errors"
+        }
+    }
+
+    private func accent(for role: TranscriptRoleFilter) -> Color {
+        switch role {
+        case .user: return TranscriptColorSystem.semanticAccent(.user)
+        case .assistant: return TranscriptColorSystem.semanticAccent(.assistant)
+        case .tools: return TranscriptColorSystem.semanticAccent(.toolCall)
+        case .errors: return TranscriptColorSystem.semanticAccent(.error)
+        }
+    }
+
+    private func chipHelp(for role: TranscriptRoleFilter, label: String, isOn: Bool) -> String {
+        let key = HelpKey(role: role, activeRoles: activeRoles, locale: locale)
+        if let text = Self.helpCache.get(key) { return text }
+        let text = localizedChipHelp(for: role, label: label, isOn: isOn)
+        Self.helpCache.set(key, text)
+        return text
+    }
+
+    private func localizedChipHelp(for role: TranscriptRoleFilter, label: String, isOn: Bool) -> String {
+        if role == .tools {
+            return isOn
+                ? String(localized: "Hide tool calls and the agent's working notes", locale: locale,
+                         comment: "Tooltip for the Tools chip while tool calls are shown.")
+                : String(localized: "Show tool calls and the agent's working notes", locale: locale,
+                         comment: "Tooltip for the Tools chip while tool calls are hidden.")
+        }
+        let activeNonToolRoles = activeRoles.subtracting([.tools])
+        if activeNonToolRoles == [.user, .assistant, .errors] {
+            return String(localized: "Show only \(label) blocks", locale: locale,
+                          comment: "Tooltip for a transcript role chip while every role is shown.")
+        }
+        if activeNonToolRoles == [role] {
+            return String(localized: "Show all blocks again", locale: locale,
+                          comment: "Tooltip for the only active transcript role chip.")
+        }
+        return isOn
+            ? String(localized: "Hide \(label) blocks", locale: locale, comment: "Tooltip to hide one transcript role.")
+            : String(localized: "Show \(label) blocks", locale: locale, comment: "Tooltip to show one transcript role.")
+    }
+}
+
 /// Unified transcript view that works with both Codex and Claude session indexers
 struct UnifiedTranscriptView<Indexer: SessionIndexerProtocol>: View {
     @ObservedObject var indexer: Indexer
@@ -647,7 +822,6 @@ struct UnifiedTranscriptView<Indexer: SessionIndexerProtocol>: View {
     @State private var roleJumpToken: Int = 0
     @State private var roleJumpRole: TranscriptRoleFilter? = nil
     /// Chip under the pointer, so jump chevrons appear only where they apply.
-    @State private var hoveredRoleFilter: TranscriptRoleFilter? = nil
     @State private var roleJumpDirection: Int = 1
 
     // Inline session images for Rich (.blocks) mode — mirrors SessionTerminalView's
@@ -1376,50 +1550,6 @@ struct UnifiedTranscriptView<Indexer: SessionIndexerProtocol>: View {
         applyRoleFilterEvent(.findRequestedTools)
     }
 
-    private func roleFilterChipHelp(_ role: TranscriptRoleFilter,
-                                    label: String, isOn: Bool) -> String {
-        if role == .tools {
-            return isOn
-                ? String(localized: "Hide tool calls and the agent's working notes",
-                         comment: "Tooltip for the Tools chip while tool calls are shown.")
-                : String(localized: "Show tool calls and the agent's working notes",
-                         comment: "Tooltip for the Tools chip while tool calls are hidden.")
-        }
-        let base: Set<TranscriptRoleFilter> = [.user, .assistant, .errors]
-        if activeRoleFilters.subtracting([.tools]) == base {
-            return String(localized: "Show only \(label) blocks",
-                          comment: "Tooltip for a transcript role chip while every role is shown.")
-        }
-        if activeRoleFilters.subtracting([.tools]) == [role] {
-            return String(localized: "Show all blocks again",
-                          comment: "Tooltip for the only active transcript role chip.")
-        }
-        return isOn
-            ? String(localized: "Hide \(label) blocks", comment: "Tooltip to hide one transcript role.")
-            : String(localized: "Show \(label) blocks", comment: "Tooltip to show one transcript role.")
-    }
-
-    private func roleFilterLabel(_ role: TranscriptRoleFilter) -> String {
-        switch role {
-        case .user: return "User"
-        case .assistant: return "Agent"
-        case .tools: return "Tools"
-        case .errors: return "Errors"
-        }
-    }
-
-    /// Swatch color mirrors the card accent for the same kind (see
-    /// `BlockTableController.accentColor`) so the chip reads as the thing it
-    /// filters. `.assistant` uses the unified assistant accent (agent-independent).
-    private func roleFilterAccent(_ role: TranscriptRoleFilter, source: SessionSource) -> Color {
-        switch role {
-        case .user: return TranscriptColorSystem.semanticAccent(.user)
-        case .assistant: return TranscriptColorSystem.semanticAccent(.assistant)
-        case .tools: return TranscriptColorSystem.semanticAccent(.toolCall)
-        case .errors: return TranscriptColorSystem.semanticAccent(.error)
-        }
-    }
-
     private func presentationInputs(for session: Session) -> TranscriptDerivedState.PresentationInputs {
         .init(snapshotKey: .init(session: session,
                                 settings: .init(skipAgentsPreamble: skipAgentsPreambleEnabled(),
@@ -1449,123 +1579,22 @@ struct UnifiedTranscriptView<Indexer: SessionIndexerProtocol>: View {
         roleJumpToken &+= 1
     }
 
-    private func roleJumpChevron(_ system: String, role: TranscriptRoleFilter,
-                                 direction: Int, enabled: Bool, help: String) -> some View {
-        Button(action: { jumpRole(role, direction: direction) }) {
-            Image(systemName: system)
-                .font(.system(size: 9, weight: .semibold))
-                .frame(width: 14, height: 11)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(enabled ? Color.secondary : Color.secondary.opacity(0.3))
-        .disabled(!enabled)
-        .help(help)
-    }
-
-    /// How much of each role chip fits the toolbar. A narrow window first drops the space reserved
-    /// for the hover ▲▼ (⌘G / ⇧⌘G still step), then the label (it stays in the tooltip).
-    private enum RoleChipDensity { case regular, compact, minimal }
-
-    /// The role chips, at the widest density that fits the space the toolbar leaves them.
     private func roleFilterChips(session: Session) -> some View {
         let bundle = derivedState.presentation(matching: presentationInputs(for: session))
-        return ViewThatFits(in: .horizontal) {
-            roleFilterChipRow(source: session.source, density: .regular, bundle: bundle)
-            roleFilterChipRow(source: session.source, density: .compact, bundle: bundle)
-            roleFilterChipRow(source: session.source, density: .minimal, bundle: bundle)
-        }
-    }
-
-    private func roleFilterChipRow(source: SessionSource, density: RoleChipDensity,
-                                   bundle: TranscriptDerivedState.PresentationBundle?) -> some View {
-        HStack(alignment: .center, spacing: density == .regular ? 10 : 4) {
-            ForEach(TranscriptRoleFilter.allCases, id: \.self) { role in
-                sessionRoleFilterChip(role, source: source, density: density,
-                                      count: roleOccurrenceCount(role, in: bundle))
-            }
-        }
-    }
-
-    private func sessionRoleFilterChip(_ role: TranscriptRoleFilter, source: SessionSource,
-                                       density: RoleChipDensity, count: Int) -> some View {
-        // A chip's fill states one thing only: whether this role is currently
-        // shown. An earlier version dimmed every chip once all four were active,
-        // on the theory that "all on" equals "no filter" — but that made turning
-        // the last role back on look like a click that did nothing, while
-        // silently dimming the other three. Selection state is not a place to be
-        // clever.
-        let isOn = activeRoleFilters.contains(role)
-        // A role's occurrences are reachable when it's shown (explicitly on, or
-        // the "no filter" empty-set state) and it actually has ≥1 block.
-        let shown = activeRoleFilters.isEmpty || isOn
-        let navEnabled = shown && count > 0
-        let label = roleFilterLabel(role)
-        // Errors is the only role whose count changes the decision to press it,
-        // so it is the only one that carries a number. A session with no errors
-        // shows a dimmed chip and no count rather than a reassuring zero.
-        // Tools also carries a muted count while off, so hidden work stays visible.
-        let showsCount = (role == .errors && count > 0) || (role == .tools && !isOn && count > 0)
-        // The jump chevrons appear on the chip being navigated, not on all four
-        // at once: eight permanent controls for one action was most of the old
-        // second row's weight. ⌘G / ⇧⌘G stay available regardless.
-        let showsNav = navEnabled && hoveredRoleFilter == role
-        return HStack(spacing: 3) {
-            Button(action: { toggleRoleFilter(role) }) {
-                HStack(spacing: density == .minimal ? 4 : 6) {
-                    Circle()
-                        .fill(roleFilterAccent(role, source: source).opacity(isOn ? 1.0 : 0.3))
-                        .frame(width: 9, height: 9)
-                    if density != .minimal {
-                        Text(label)
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(isOn ? Color.primary : Color.secondary)
-                            .lineLimit(1)
-                    }
-                    if showsCount {
-                        Text("\(count)")
-                            .font(.system(size: 11, weight: .medium))
-                            .monospacedDigit()
-                            .foregroundStyle(role == .tools ? Color.secondary : roleFilterAccent(role, source: source))
-                    }
-                }
-                .padding(.horizontal, density == .regular ? 10 : 7)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(isOn ? Color.secondary.opacity(0.12) : Color.clear)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .help(roleFilterChipHelp(role, label: label, isOn: isOn))
-            .accessibilityLabel(label)
-
-            // Width is reserved whether or not the chevrons are showing: if the
-            // chip grew on hover it would push its neighbours out from under a
-            // stationary pointer, which then reveals THEIR chevrons and shifts
-            // the row back — a flicker loop at every chip boundary. A narrow
-            // toolbar drops them instead of reserving the width.
-            if density == .regular {
-                HStack(spacing: 1) {
-                    roleJumpChevron("chevron.up", role: role, direction: -1,
-                                    enabled: navEnabled, help: "Previous \(label)")
-                    roleJumpChevron("chevron.down", role: role, direction: 1,
-                                    enabled: navEnabled, help: "Next \(label)")
-                }
-                .opacity(showsNav ? 1 : 0)
-                .allowsHitTesting(showsNav)
-                .accessibilityHidden(!showsNav)
-            }
-        }
-        .onHover { hovering in
-            if hovering {
-                hoveredRoleFilter = role
-            } else if hoveredRoleFilter == role {
-                hoveredRoleFilter = nil
-            }
-        }
+        let jumpableRoles = Set(TranscriptRoleFilter.allCases.filter { role in
+            (activeRoleFilters.isEmpty || activeRoleFilters.contains(role))
+                && roleOccurrenceCount(role, in: bundle) > 0
+        })
+        return TranscriptRoleFilterBar(
+            activeRoles: activeRoleFilters,
+            jumpableRoles: jumpableRoles,
+            errorCount: roleOccurrenceCount(.errors, in: bundle),
+            hiddenToolCount: activeRoleFilters.contains(.tools) ? 0 : roleOccurrenceCount(.tools, in: bundle),
+            locale: .current,
+            onToggle: toggleRoleFilter,
+            onJump: jumpRole
+        )
+        .equatable()
     }
 
     private func blocksTranscriptView(session: Session) -> some View {
@@ -1649,7 +1678,9 @@ struct UnifiedTranscriptView<Indexer: SessionIndexerProtocol>: View {
     private func toolbar(session: Session) -> some View {
         ViewThatFits(in: .horizontal) {
             toolbarLayout(session: session, placeUnifiedPillInline: true)
-            toolbarLayout(session: session, placeUnifiedPillInline: false)
+            if isUnifiedNavigationVisible {
+                toolbarLayout(session: session, placeUnifiedPillInline: false)
+            }
         }
         .overlay(alignment: .topLeading) {
             toolbarShortcutButtons

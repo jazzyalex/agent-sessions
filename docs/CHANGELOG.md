@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Improvements
+
+- OpenCode live-status indicators use the saved session ID for SQLite sessions, reducing file lookups while browsing the session list.
+- Search indexing prepares session file references off the main thread and avoids scheduling a retry while the current pass is still running.
+- The transcript toolbar reuses filter controls and tooltip text when switching conversations or receiving new output.
+- Long conversations in Rich view open with a smaller window of recent messages. Older history loads as you scroll back or jump to it.
+- Opening an OpenCode conversation skips a redundant session-list filter pass on the UI thread.
+
+### Bug Fixes
+
+- The Msgs column keeps the stored message count for SQLite-backed OpenCode sessions when you open or switch threads.
+
 ## [8.0] - 2026-12-03
 
 ### Highlights

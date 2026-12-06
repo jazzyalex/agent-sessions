@@ -722,9 +722,12 @@ final class TranscriptToolCellsTests: XCTestCase {
         XCTAssertTrue(h.controller.openGroups.contains(1))
     }
 
-    /// A short window over a long stream so the table can scroll; filler messages keep the end reachable.
+    /// Simulate a reader who has scrolled back to the earlier rows under test.
+    /// Filler messages let those rows be placed at the top of the viewport.
     private func jumpHarness(_ blocks: [Block]) -> Harness {
-        Harness(blocks + (0..<40).map { assistant("filler \($0)") }, size: NSSize(width: 640, height: 160))
+        let h = Harness(blocks + (0..<40).map { assistant("filler \($0)") }, size: NSSize(width: 640, height: 160))
+        h.controller.widen(toIncludeBlock: 0)
+        return h
     }
 
     /// Puts row `index` at the top of the viewport.
@@ -1276,13 +1279,51 @@ final class TranscriptToolCellsTests: XCTestCase {
         XCTAssertEqual(after.cardBackground.fillAlpha, tint * 1.5, accuracy: 0.0001, "tint x1.5")
     }
 
+    func testRichWindowFitsViewportAndLoadsOlderRowsOnDemand() {
+        let hidden = originBlock(.context(kinds: ["environment"]), body: "Hidden context")
+        let blocks = (0..<120).flatMap { [assistant("Reply \($0)"), hidden] }
+        let h = Harness(blocks)
+        let compact = Harness(blocks, size: NSSize(width: 640, height: 460))
+        let visibleIDs = Array(stride(from: 0, to: blocks.count, by: 2))
+
+        let initialRows = h.rowIDs
+        let heights = initialRows.indices.map { h.controller.tableView(h.table, heightOfRow: $0) }
+        let targetHeight = h.scroll.contentView.bounds.height * 1.2
+        XCTAssertEqual(initialRows, Array(visibleIDs.suffix(initialRows.count)))
+        XCTAssertLessThan(compact.rowIDs.count, initialRows.count)
+        XCTAssertLessThan(initialRows.count, visibleIDs.count)
+        XCTAssertGreaterThanOrEqual(heights.reduce(0, +), targetHeight)
+        XCTAssertLessThan(heights.dropFirst().reduce(0, +), targetHeight)
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(h.rowIDs, initialRows, "opening at the bottom must not trigger scrollback")
+
+        compact.scroll.contentView.scroll(to: .zero)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(compact.rowIDs, visibleIDs, "scrolling to the top loads older rows")
+
+        h.controller.widen(toIncludeBlock: 0)
+        XCTAssertEqual(h.rowIDs, visibleIDs)
+    }
+
+    func testSparseRichTailUsesStandardWindow() {
+        let hidden = originBlock(.context(kinds: ["environment"]), body: "Hidden context")
+        let blocks = [user("Earlier visible prompt")] +
+            Array(repeating: hidden, count: FeatureFlags.transcriptWindowBlockTarget - 1)
+        let h = Harness(blocks)
+
+        XCTAssertEqual(h.controller.loadedBlockRange, 0...(blocks.count - 1))
+        XCTAssertEqual(h.rowIDs, [0])
+    }
+
     func testRekeyedGroupKeepsOpenStateWhenWindowWidens() throws {
         // 0 user · 1 c1 · 2 o1 · 3 c2 · 4 o2 · 5 c3 · 6 o3 · 7 assistant, then filler. The tail
         // window starts at block 4, so the group is keyed by invocation 3 until the window widens.
         var blocks = [user(), bash("t1", "make"), output("t1"), bash("t2", "make test"), output("t2"),
                       bash("t3", "make lint"), output("t3"), assistant()]
         let total = FeatureFlags.transcriptWindowBlockTarget + 4
-        while blocks.count < total { blocks.append(blocks.count.isMultiple(of: 2) ? user("u") : assistant("a")) }
+        let hidden = originBlock(.context(kinds: ["environment"]), body: "Hidden context")
+        blocks.append(contentsOf: repeatElement(hidden, count: total - blocks.count))
         let h = Harness(blocks)
         XCTAssertEqual(Array(h.rowIDs.prefix(4)), [hid(3), 3, 5, 7], "a fresh group opens")
 

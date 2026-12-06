@@ -202,6 +202,36 @@ final class SearchIngestTests: XCTestCase {
                        "the recurring monitor must dispatch every due retry selected by its production scheduler")
     }
 
+    func testRunningIngestBecomesRetryableOnlyAfterCancellation() async throws {
+        let (db, cleanup) = try makeTestIndexDB()
+        defer { cleanup() }
+        let first = try makeCodexFixture(named: "first.jsonl", userText: "first", assistantText: "reply", in: ingestTempDir)
+        let second = try makeCodexFixture(named: "second.jsonl", userText: "second", assistantText: "reply", in: ingestTempDir)
+        let files = [try fileRef(for: first), try fileRef(for: second)]
+        let firstRowCommitted = expectation(description: "ingest pauses after the first row")
+        let (resume, continuation) = AsyncStream<Void>.makeStream()
+        let service = SearchIngestService(db: db, economicsIndexer: { _ in
+            firstRowCommitted.fulfill()
+            for await _ in resume { break }
+        })
+        let ingest = Task {
+            try await service.ingest(source: .codex, files: files, toolIOEnabled: false, yieldNanoseconds: 0)
+        }
+
+        await fulfillment(of: [firstRowCommitted], timeout: 5)
+        let dueWhileRunning = await service.retryIsDue(for: .codex)
+        XCTAssertFalse(dueWhileRunning)
+
+        ingest.cancel()
+        continuation.finish()
+        do {
+            _ = try await ingest.value
+            XCTFail("The cancelled pass should stop before indexing the second row")
+        } catch is CancellationError {}
+        let dueAfterCancellation = await service.retryIsDue(for: .codex)
+        XCTAssertTrue(dueAfterCancellation)
+    }
+
     // MARK: - deleteSessionsForPaths
 
     func testDeleteSessionsForPathsAlsoRemovesSearchRows() async throws {

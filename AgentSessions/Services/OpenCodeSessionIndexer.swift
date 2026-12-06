@@ -57,7 +57,8 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
         let initialOverride = UserDefaults.standard.string(forKey: PreferencesKey.Paths.opencodeSessionsRootOverride) ?? ""
         self.discovery = OpenCodeSessionDiscovery(customRoot: initialOverride.isEmpty ? nil : initialOverride)
 
-        // Debounced filtering similar to Claude/Gemini indexers
+        // Filter every allSessions publication here, including when a transcript
+        // finishes loading. Reloads don't need a second filter pass on the UI thread.
         let inputs = Publishers.CombineLatest4(
             $query.removeDuplicates(),
             $dateFrom.removeDuplicates(by: OptionalDateEquality.eq),
@@ -418,8 +419,9 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
                             model: parsed.model ?? current.model,
                             filePath: parsed.filePath,
                             fileSizeBytes: parsed.fileSizeBytes ?? current.fileSizeBytes,
-                            eventCount: max(current.eventCount, parsed.nonMetaCount),
+                            eventCount: max(current.eventCount, parsed.eventCount),
                             events: parsed.events,
+                            storedMessageCount: parsed.storedMessageCount ?? current.storedMessageCount,
                             cwd: current.lightweightCwd ?? parsed.cwd,
                             repoName: current.repoName,
                             lightweightTitle: parsed.lightweightTitle ?? current.lightweightTitle,
@@ -430,7 +432,6 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
                         )
                         self.allSessions[idx] = merged
                     }
-                    self.recomputeNow()
                 }
                 return
             }
@@ -535,7 +536,6 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
                         }
                     }
                 }
-                self.recomputeNow()
             }
         }
     }
