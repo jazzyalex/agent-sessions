@@ -151,6 +151,11 @@ extension PreferencesView {
                 toggleRow("Enable Antigravity tracking", isOn: $antigravityUsageEnabled,
                           help: "Read account quota through the signed-in Antigravity CLI while its section is visible.")
                     .disabled(!antigravityAgentEnabled)
+
+                Divider().padding(.vertical, 6)
+                toggleRow("Enable OpenCode Go tracking", isOn: $openCodeGoUsageEnabled,
+                          help: "Read 5-hour, weekly, and monthly OpenCode Go usage from opencode.ai with your OpenCode API key while its section is visible.")
+                    .disabled(!openCodeAgentEnabled)
             }
 
             // Where usage is shown (shared)
@@ -245,6 +250,7 @@ extension PreferencesView {
         case .codex: return codexAgentEnabled && codexUsageEnabled
         case .claude: return claudeAgentEnabled && claudeUsageEnabled
         case .antigravity: return antigravityAgentEnabled && antigravityUsageEnabled
+        case .opencodeGo: return openCodeAgentEnabled && openCodeGoUsageEnabled
         }
     }
 
