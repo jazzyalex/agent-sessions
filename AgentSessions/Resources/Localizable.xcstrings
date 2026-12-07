@@ -1,6 +1,166 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Enable OpenCode Go tracking": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable OpenCode Go tracking"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用 OpenCode Go 用量跟踪"
+          }
+        }
+      }
+    },
+    "Read 5-hour, weekly, and monthly OpenCode Go usage from opencode.ai with your OpenCode API key while its section is visible.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Read 5-hour, weekly, and monthly OpenCode Go usage from opencode.ai with your OpenCode API key while its section is visible."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示此区块时，使用你的 OpenCode API 密钥从 opencode.ai 读取 OpenCode Go 的 5 小时、每周和每月用量。"
+          }
+        }
+      }
+    },
+    "Refresh OpenCode Go quota": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Refresh OpenCode Go quota"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新 OpenCode Go 配额"
+          }
+        }
+      }
+    },
+    "OpenCode Go quota is stale. Refresh to see current balances.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenCode Go quota is stale. Refresh to see current balances."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenCode Go 配额已过期。刷新以查看当前余额。"
+          }
+        }
+      }
+    },
+    "Sign in to OpenCode Go to read usage.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in to OpenCode Go to read usage."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录 OpenCode Go 以读取用量。"
+          }
+        }
+      }
+    },
+    "OpenCode Go API key is invalid or expired.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenCode Go API key is invalid or expired."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenCode Go API 密钥无效或已过期。"
+          }
+        }
+      }
+    },
+    "No active OpenCode Go subscription for this API key.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No active OpenCode Go subscription for this API key."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此 API 密钥没有有效的 OpenCode Go 订阅。"
+          }
+        }
+      }
+    },
+    "OpenCode Go quota request timed out.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenCode Go quota request timed out."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenCode Go 配额请求超时。"
+          }
+        }
+      }
+    },
+    "OpenCode Go returned unreadable quota data.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenCode Go returned unreadable quota data."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OpenCode Go 返回了无法读取的配额数据。"
+          }
+        }
+      }
+    },
+    "Could not refresh OpenCode Go quota.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not refresh OpenCode Go quota."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法刷新 OpenCode Go 配额。"
+          }
+        }
+      }
+    },
     "Track Antigravity quota and find your conversations by project.": {
       "localizations": {
         "en": {

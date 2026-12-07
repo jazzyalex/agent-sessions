@@ -14,6 +14,7 @@ enum PreferencesKey {
     static let codexProbeCleanupMode = "CodexProbeCleanupMode"
     static let claudeUsageEnabled = "ClaudeUsageEnabled"
     static let antigravityUsageEnabled = "AntigravityUsageEnabled"
+    static let openCodeGoUsageEnabled = "OpenCodeGoUsageEnabled"
     static let claudeUsageMode = "ClaudeUsageMode"       // ClaudeUsageMode.rawValue, default "auto"
     static let claudeWebApiEnabled = "ClaudeWebApiEnabled"  // Bool, default false
     static let claudeTmuxAutoFallbackOptIn = "ClaudeTmuxAutoFallbackOptIn"  // Bool, default false (P4)

@@ -144,7 +144,8 @@ final class OpenCodeHUDGroupTests: XCTestCase {
     private func panelHeight(rows: [HUDRow], detectionEnabled: Bool = true, openCodeEnabled: Bool) -> CGFloat {
         let defaults = UserDefaults.standard
         let keys = [PreferencesKey.codexUsageEnabled, PreferencesKey.claudeUsageEnabled,
-                    PreferencesKey.antigravityUsageEnabled, PreferencesKey.Agents.openCodeEnabled]
+                    PreferencesKey.antigravityUsageEnabled, PreferencesKey.openCodeGoUsageEnabled,
+                    PreferencesKey.Agents.openCodeEnabled]
         let saved = keys.map { defaults.object(forKey: $0) }
         defer {
             for (key, value) in zip(keys, saved) {
@@ -154,6 +155,7 @@ final class OpenCodeHUDGroupTests: XCTestCase {
         defaults.set(false, forKey: PreferencesKey.codexUsageEnabled)
         defaults.set(false, forKey: PreferencesKey.claudeUsageEnabled)
         defaults.set(false, forKey: PreferencesKey.antigravityUsageEnabled)
+        defaults.set(false, forKey: PreferencesKey.openCodeGoUsageEnabled)
         defaults.set(openCodeEnabled, forKey: PreferencesKey.Agents.openCodeEnabled)
         let host = NSHostingView(rootView: HUDLimitsRowsPanelTestHost.view(activeRows: rows, detectionEnabled: detectionEnabled)
             .frame(width: 380))
