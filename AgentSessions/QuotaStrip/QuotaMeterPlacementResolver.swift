@@ -101,10 +101,11 @@ enum QuotaMeterPlacementDefaults {
 }
 
 /// The usage models' cockpit signal, combined over every Quota Meter surface on screen.
-/// The strip stays on screen like a pinned window, so it always counts as pinned.
+/// Every surface counts as pinned, so usage keeps updating while another app is in front:
+/// the floating window is there to be read while you work elsewhere, pinned or not.
 struct QuotaMeterPollingSignal: Equatable {
     enum Surface: Equatable {
-        case window(pinned: Bool)
+        case window
         case strip
     }
 
@@ -112,12 +113,6 @@ struct QuotaMeterPollingSignal: Equatable {
     let pinned: Bool
 
     static func combine(_ surfaces: [Surface]) -> QuotaMeterPollingSignal {
-        let pinned = surfaces.contains { surface in
-            switch surface {
-            case .window(let pinned): return pinned
-            case .strip: return true
-            }
-        }
-        return QuotaMeterPollingSignal(visible: !surfaces.isEmpty, pinned: pinned)
+        QuotaMeterPollingSignal(visible: !surfaces.isEmpty, pinned: !surfaces.isEmpty)
     }
 }

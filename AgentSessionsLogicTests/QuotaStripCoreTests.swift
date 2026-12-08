@@ -216,10 +216,10 @@ final class QuotaStripCoreTests: XCTestCase {
 
     func testPollingSignalCombinesSurfaces() {
         XCTAssertEqual(QuotaMeterPollingSignal.combine([]), QuotaMeterPollingSignal(visible: false, pinned: false))
-        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window(pinned: false)]), QuotaMeterPollingSignal(visible: true, pinned: false))
-        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window(pinned: true)]), QuotaMeterPollingSignal(visible: true, pinned: true))
+        // An unpinned floating meter keeps polling while another app is in front, like a pinned one.
+        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window]), QuotaMeterPollingSignal(visible: true, pinned: true))
         XCTAssertEqual(QuotaMeterPollingSignal.combine([.strip]), QuotaMeterPollingSignal(visible: true, pinned: true))
-        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window(pinned: false), .strip]), QuotaMeterPollingSignal(visible: true, pinned: true))
+        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window, .strip]), QuotaMeterPollingSignal(visible: true, pinned: true))
     }
 
     // MARK: Lid reopen

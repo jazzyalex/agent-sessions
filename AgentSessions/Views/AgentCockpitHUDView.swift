@@ -1123,7 +1123,7 @@ struct AgentCockpitHUDView: View {
     }
 
     private var pollingSurface: QuotaMeterPollingSignal.Surface {
-        surface == .strip ? .strip : .window(pinned: isPinned)
+        surface == .strip ? .strip : .window
     }
 
     var body: some View {
@@ -1161,9 +1161,6 @@ struct AgentCockpitHUDView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             CodexUsageModel.shared.setAppActive(false)
             ClaudeUsageModel.shared.setAppActive(false)
-        }
-        .onChange(of: isPinned) { _, _ in
-            QuotaMeterPollingRegistry.set(activeConsumerID, pollingSurface)
         }
     }
 
