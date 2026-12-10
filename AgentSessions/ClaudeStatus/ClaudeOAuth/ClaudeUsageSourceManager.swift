@@ -417,6 +417,12 @@ actor ClaudeUsageSourceManager {
     /// so the same token never earns a second immediate retry. Cleared on any
     /// successful fetch.
     private var last401ImmediateRetryTokenHash: String?
+    /// Fingerprint of the last token the usage endpoint rejected with 401. It is
+    /// not sent again: it stays rejected until the CLI renews it on its next run,
+    /// and resending it every few minutes ends in a 429 whose hour-long
+    /// Retry-After then delays the renewed token too. Cleared on success and by
+    /// an explicit refresh.
+    private var rejectedTokenHash: String?
     /// Timestamp of the first verified 401-with-token in the current failure
     /// episode; drives the debounced `.expired` banner escalation (P2). Cleared
     /// on a successful fetch and whenever the failure path takes the non-401
@@ -594,8 +600,9 @@ actor ClaudeUsageSourceManager {
         // Clear the delegated-refresh throttle too: a user-initiated refresh (or
         // a wake, which routes here) is an explicit "try everything now", so a
         // still-401 token should re-attempt the CLI refresh at once rather than
-        // wait out the throttle window.
+        // wait out the throttle window. It may also resend a rejected token once.
         lastDelegatedRefreshAt = nil
+        rejectedTokenHash = nil
         await tokenResolver.invalidateCache()
         await performOAuthFetch()
     }
@@ -624,6 +631,13 @@ actor ClaudeUsageSourceManager {
         if let previous = lastOAuthSnapshot, !snapshotIsCurrent(previous) { lastOAuthSnapshot = nil }
 
         do {
+            // Answer an already rejected token locally with the 401 it would get,
+            // so the handler below re-reads the Keychain, tries the throttled CLI
+            // refresh and counts the failure without another request.
+            if Self.tokenFingerprint(resolved.token) == rejectedTokenHash {
+                os_log("ClaudeOAuth: token was already rejected, not resending it", log: log, type: .info)
+                throw ClaudeOAuthUsageClientError.unauthorized
+            }
             let (raw, bodyHash, rawBody, fromCache, fetchedAt) = try await usageClient.fetch(token: resolved.token)
             // Claim this verdict before any success-path suspension or state reset.
             // A newer failure/success that starts while normalization, persistence,
@@ -654,6 +668,7 @@ actor ClaudeUsageSourceManager {
             oauthRateLimitRetryDeadline = nil
             lastDelegatedRefreshAt = nil
             last401ImmediateRetryTokenHash = nil
+            rejectedTokenHash = nil
             first401At = nil
             episodeFirst401TokenHash = nil
             cancelExpiredEscalationTimer()
@@ -723,6 +738,7 @@ actor ClaudeUsageSourceManager {
             // about a token that no longer exists — retry with the fresh one now
             // (sub-second) instead of delegating/credential-gating (minutes).
             let failedHash = Self.tokenFingerprint(resolved.token)
+            rejectedTokenHash = failedHash
             if let fresh = await tokenResolver.resolve() {
                 let freshHash = Self.tokenFingerprint(fresh.token)
                 if Self.shouldRetry401WithFreshToken(failedHash: failedHash,
