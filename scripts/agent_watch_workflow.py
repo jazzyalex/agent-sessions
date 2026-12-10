@@ -20,10 +20,10 @@ def _capture(argv, timeout):
         return 1, "", "command_failed"
 
 
-def _version(argv, timeout):
+def _version(argv, timeout, *, exclude=None):
     import agent_watch as watch
     rc, out, _ = _capture(argv, timeout)
-    if rc != 0:
+    if rc != 0 or (exclude and re.search(exclude, out)):
         return None
     return watch._extract_dsh_semver(out) if Path(argv[0]).name == "dsh" else watch._extract_semver(out)
 
@@ -57,11 +57,43 @@ def _expired(value):
 
 def latest(agent_cfg, timeout):
     import agent_watch as watch
+    upstream = None
     for source in agent_cfg.get("upstream", []):
         result = watch._fetch_upstream(source, timeout=timeout)
         if result.get("ok") and result.get("version"):
-            return result["version"]
-    return None
+            upstream = result["version"]
+            break
+
+    for probe in (agent_cfg.get("weekly") or {}).get("probes", []):
+        if probe.get("parse") != "grok_update_json" or not probe.get("latest_version_key"):
+            continue
+        # Grok's checker can exit nonzero when an update is available. Use the
+        # parsed stable-channel report, as the weekly scan does for its version.
+        _, stdout, _ = _capture(probe["argv"], timeout)
+        try:
+            parsed = json.loads(stdout)
+        except ValueError:
+            break
+        key = probe["latest_version_key"]
+        version = parsed.get(key) if isinstance(parsed, dict) else None
+        if (isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+", version)
+                and (parsed.get("channel") == "stable"
+                     or (parsed.get("channel") is None
+                         and _unified_grok_update_report(parsed, version)))):
+            reconciliation = watch._reconcile_latest_version_from_probes(
+                upstream=upstream,
+                probe_results=[dict(probe, parsed=parsed, ok=True)],
+            )
+            return reconciliation["chosen_version"]
+        break
+    return upstream
+
+
+def _unified_grok_update_report(parsed, version):
+    current = parsed.get("currentVersion")
+    return all(isinstance(value, str) and re.fullmatch(r"\d+\.\d+\.\d+", value)
+               and int(value.split(".", 1)[0]) >= 2 for value in (current, version))
+
 
 
 def preflight(cfg, *, timeout=12):
@@ -72,6 +104,7 @@ def preflight(cfg, *, timeout=12):
         checks = agent.get("preflight", {})
         pb = agent.get("prebump", {})
         present, expired, shapes = False, False, []
+        cline_uses_codex = False
         for spec in checks.get("credential_files", pb.get("credential_files", [])):
             path = Path(spec).expanduser()
             if not path.is_file():
@@ -79,6 +112,12 @@ def preflight(cfg, *, timeout=12):
             present = True
             try:
                 value = json.loads(path.read_text())
+                if name == "cline" and isinstance(value, dict):
+                    provider = value.get("lastUsedProvider")
+                    providers = value.get("providers")
+                    cline_uses_codex = provider == "openai-codex"
+                    if isinstance(provider, str) and isinstance(providers, dict):
+                        value = providers.get(provider)
                 shapes.append(_credential_shape(value))
                 expired = expired or _expired(value)
             except (OSError, ValueError):
@@ -87,9 +126,12 @@ def preflight(cfg, *, timeout=12):
         present = present or env_present
         binary = shutil.which(argv[0]) if argv else None
         model_status = "not_checked"
-        if binary and checks.get("models_argv"):
+        model = pb.get("model")
+        if cline_uses_codex and isinstance(model, str) and model.startswith("cline-free/"):
+            from agent_watch_prebump_drivers import CLINE_CODEX_PROBE_MODEL
+            model = CLINE_CODEX_PROBE_MODEL
+        if binary and checks.get("models_argv") and not cline_uses_codex:
             rc, out, _ = _capture(checks["models_argv"], timeout)
-            model = pb.get("model")
             if rc == 0 and model:
                 # Exact tokens: a similarly named model must not hide an ended one.
                 model_status = "available" if model in re.split(r"[\s\"',\[\]{}]+", out) else "model_unavailable"
@@ -110,10 +152,10 @@ def preflight(cfg, *, timeout=12):
             auth_status = "auth_failed" if failed else "status_check_passed"
             if failed and not any(a["agent"] == name and a["reason"].startswith("credential_") for a in actions):
                 actions.append({"agent": name, "reason": "auth_failed", "action": "sign in using the CLI"})
-        results[name] = {"binary": binary, "installed_version": _version(argv, timeout) if binary else None,
+        results[name] = {"binary": binary, "installed_version": _version(argv, timeout, exclude=agent.get("exclude_installed_version_pattern")) if binary else None,
                          "credential_status": "credential present" if present else "not inspected or absent",
                          "credential_shapes": shapes, "credential_expired": expired,
-                         "pinned_model": pb.get("model"), "model_status": model_status,
+                         "pinned_model": model, "model_status": model_status,
                          "auth_status": auth_status, "latest_version": latest(agent, timeout)}
     return {"mode": "preflight", "results": results, "owner_actions": actions}
 
@@ -121,7 +163,7 @@ def preflight(cfg, *, timeout=12):
 def update_agent(agent, *, target, timeout=600):
     install = agent.get("install", {})
     probe = install.get("version_probe", agent.get("installed_version_cmd", []))
-    old = _version(probe, 20)
+    old = _version(probe, 20, exclude=agent.get("exclude_installed_version_pattern"))
     row = {"old_version": old, "target_version": target, "new_version": old, "ok": False}
     if not old:
         return dict(row, error="not_installed")
@@ -140,7 +182,7 @@ def update_agent(agent, *, target, timeout=600):
     if not install.get("argv"):
         return dict(row, error="install_not_configured")
     rc, _, _ = _capture([part.replace("{version}", target) for part in install["argv"]], timeout)
-    new = _version(probe, 20)  # Probe PATH, never trust updater stdout.
+    new = _version(probe, 20, exclude=agent.get("exclude_installed_version_pattern"))
     return dict(row, new_version=new, ok=rc == 0 and new == target,
                 error=None if rc == 0 and new == target else ("update_failed" if rc else "update_not_effective"))
 

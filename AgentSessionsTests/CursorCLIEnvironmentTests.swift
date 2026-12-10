@@ -24,6 +24,20 @@ final class CursorCLIEnvironmentTests: XCTestCase {
         }
     }
 
+    func testGrokUnifiedAliasCannotResumeALegacyCursorSession() {
+        let binaryPath = makeTempExecutable(name: "grok-alias")
+        let executor = MockExecutor()
+        executor.responses[[binaryPath, "--version"]] = CommandResult(
+            stdout: "grok 2.0.15 (build) [unified]", stderr: "", exitCode: 0)
+        executor.responses[[binaryPath, "--help"]] = CommandResult(stdout: "--resume", stderr: "", exitCode: 0)
+
+        let env = CursorCLIEnvironment(executor: executor)
+        guard case .failure(let error) = env.probe(customPath: binaryPath) else {
+            return XCTFail("The Grok alias must not interpret a legacy Cursor session ID.")
+        }
+        XCTAssertTrue(error.localizedDescription.contains("/resume-cursor"))
+    }
+
     func testProbeReturnsFailureWhenVersionCommandFails() {
         let binaryPath = makeTempExecutable(name: "cursor-probe-fail")
         let executor = MockExecutor()

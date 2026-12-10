@@ -73,9 +73,10 @@ final class GrokSessionIndexer: ObservableObject, SessionIndexerProtocol, @unche
     }
 
     var canAccessRootDirectory: Bool {
-        let root = discovery.sessionsRoot()
-        var isDir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir) && isDir.boolValue
+        [discovery.sessionsRoot(), discovery.unifiedSessionsRoot()].contains { root in
+            var isDir: ObjCBool = false
+            return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir) && isDir.boolValue
+        }
     }
 
     func refresh(mode: IndexRefreshMode = .incremental,
@@ -269,6 +270,10 @@ final class GrokSessionIndexer: ObservableObject, SessionIndexerProtocol, @unche
     }
 
     private static func fileStat(for url: URL) -> SessionFileStat? {
+        if let revision = GrokUnifiedStoreReader.revision(at: url) {
+            return SessionFileStat(mtime: revision.physicalStat.mtime, size: revision.physicalStat.size,
+                                   fingerprint: revision.manifestRevision)
+        }
         guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
               let modified = values.contentModificationDate else { return nil }
         return SessionFileStat(mtime: Int64(modified.timeIntervalSince1970), size: Int64(values.fileSize ?? 0))

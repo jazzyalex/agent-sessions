@@ -8,6 +8,16 @@ All notable changes to this project will be documented in this file.
 
 - **The floating Quota Meter keeps updating while you work in other apps.** It refreshes quota even when unpinned and pauses its background polling when you minimize, hide, or close it.
 - **Quota Meter in the menu bar no longer clips its last rows.** On macOS 26 the open notch stayed at a fixed height, so rows that loaded after opening, such as Antigravity quota, spilled below it. It now grows and shrinks with its content.
+- OpenCode transcripts and search retain inline assistant content when the same message also has separately stored parts.
+
+### Improvements
+
+- Grok Build 2.x sessions appear in Grok history with their messages and tool activity. Existing Cursor histories keep their Cursor attribution.
+- Added Session Runway estimates for the observed Gemini 4 Hydrogen and Neon effort variants. OpenCode DeepSeek V4.1 Flash and Solar Mini 4 estimates now use the published promotional rates by usage date.
+
+### Maintenance
+
+- Isolated the standalone Codex quota check from the app’s tmux cleanup.
 
 ## [8.0] - 2026-12-03
 

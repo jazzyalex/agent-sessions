@@ -2435,7 +2435,7 @@ enum CursorACPStoreReader {
 
 /// Minimal protobuf wire decoder. It is intentionally failable: malformed or
 /// truncated fields cannot be mistaken for an empty optional field.
-private struct ProtoMessage {
+struct ProtoMessage {
     private let fields: [(number: Int, data: Data)]
 
     init?(_ data: Data) {

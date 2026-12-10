@@ -27,11 +27,12 @@ LABEL="${TMUX_LABEL:-}"
 if [[ -z "$LABEL" ]]; then
   uuid=$(uuidgen 2>/dev/null || true)
   uuid=${uuid//-/}
-  if [[ -n "$uuid" ]]; then
-    LABEL="as-cx-${uuid:0:12}"
-  else
-    LABEL="as-cx-${RANDOM}${RANDOM}$(date +%s)"
+  if [[ -z "$uuid" ]]; then
+    uuid="${RANDOM}${RANDOM}$(date +%s)"
   fi
+  # The app supplies its own as-cx label and sweeps orphaned servers in
+  # that namespace. A standalone watch must survive that app cleanup.
+  LABEL="as-status-${uuid:0:12}"
 fi
 SESSION="status"
 PANE_PID=""
@@ -40,11 +41,8 @@ error_json() { local code="$1"; local hint="$2"; echo "{\"ok\":false,\"error\":\
 
 is_managed_probe_label() {
     local label="$1"
-    # Accept any 12-char alphanumeric suffix after "as-cx-".
-    # Swift-generated tokens start with alpha and end with digit, but bash-generated
-    # UUID fallbacks may start with a hex digit — so we match the full set here.
-    # The "as-cx-" prefix itself is the meaningful guard against removing unrelated sockets.
-    [[ "$label" =~ ^as-cx-[A-Za-z0-9]{12}$ ]]
+    # Limit socket cleanup to app and standalone probe labels.
+    [[ "$label" =~ ^as-(cx|status)-[A-Za-z0-9]{12}$ ]]
 }
 
 remove_managed_socket_files() {

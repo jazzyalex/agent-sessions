@@ -398,10 +398,10 @@ CHANGELOG already records it. The `##` sections are areas of the codebase, not p
 - **To close:** verify units and coverage, then test attribution across repeated item IDs and streaming chunks.
 
 ### Recent model prices still missing a reliable historical rate
-> **open** · sev: med · urg: low · verified 2026-12-01
+> **open** · sev: med · urg: low · verified 2026-12-10
 
-- **What:** `big-pickle` is a free OpenCode stealth model with no disclosed API-equivalent rate. OpenRouter's `~anthropic/claude-fable-latest` can point to different generations, so alias-only logs cannot recover the billed model. Direct DeepSeek `deepseek-flash` has daily peak and off-peak rates that the manifest's date-based periods cannot express. Antigravity's `MODEL_PLACEHOLDER_M533` has no confirmed model identity.
-- **Covered:** OpenCode's V4.1 Flash route has a published fixed rate and the Nemotron 3.5 Super VL model has a published OpenRouter list rate. Manifest 2026111701 uses those rates for the corresponding free routes, with the free-route label preserved.
+- **What:** `big-pickle` is a free OpenCode stealth model with no disclosed API-equivalent rate. OpenRouter's `~anthropic/claude-fable-latest` can point to different generations, so alias-only logs cannot recover the billed model. DeepSeek Harness usage records identify `deepseek-official` as the provider for sampled `deepseek-flash` requests. The API charges different rates in weekday peak windows, with an exception for Chinese public holidays. The manifest's date-based periods cannot express those rules. Antigravity's `MODEL_PLACEHOLDER_M533` has no confirmed model identity.
+- **Covered:** The manifest preserves the OpenCode V4.1 Flash list rate for historical usage and applies its documented discount starting November 22 UTC, the first full UTC day following publication. The matching free routes retain their labels and use the API-equivalent estimates. Nemotron 3.5 Super VL retains its published OpenRouter list rate. [OpenCode discount announcement](https://github.com/anomalyco/opencode/commit/cd5752f7fabce70f7db7d2a1ec1461cdcb4e728a)
 - **To close:** recover concrete response model IDs for moving aliases, or add tariff support with provider timezone and calendar boundary tests. Keep stealth models without a published estimate unavailable. [OpenRouter alias](https://openrouter.ai/~anthropic/claude-fable-latest/) · [OpenCode rates](https://opencode.ai/docs/console/models) · [DeepSeek rates](https://api-docs.deepseek.com/quick_start/pricing/)
 
 ### Session provenance and Kimi response attribution
@@ -411,6 +411,18 @@ CHANGELOG already records it. The `##` sections are areas of the codebase, not p
 - **Codex:** `session_meta.payload.history_base` and `attached_thread` occurred during the full-store fixture rebuild. Verify the referenced thread and range against production discovery before proposing an attachment or inherited-history link.
 - **Kimi:** a native 2.8.1 probe reported `turn.ended.replyModel` and `modelSteps` once. [Usage attribution](../AgentSessions/Telemetry/KimiTelemetryAccumulator.swift) reads the model from `usage.record` and falls back to the configuration timeline. Compare request, reply and usage models across more sessions before using turn-level data for cost attribution.
 - **To close:** collect redacted evidence with a resolvable origin or a request/reply disagreement and test the mapping before changing transcript links or price attribution.
+
+### Verify Grok Build usage and additional stores
+> **open** · sev: low · urg: low · verified 2026-12-10
+
+- Grok Build CLI 2.0.15 transcript discovery, rendering, and search use the unified SQLite store. The CLI also writes usage.json beside the database. Verify usage scope, attribution, and completeness before exposing token or cost figures.
+- Capture the Desktop daemon's separate store and a unified CLI subagent session before certifying those surfaces. [Grok Build documentation](https://docs.grok.com/build/whats-new)
+
+### December format sweep candidates for model attribution and citations
+> **open** · sev: low · urg: low · verified 2026-12-10
+
+- Codex records response-scoped token usage in `raw_response_completed` and adds a model to `token_usage_record` and the compaction snapshot. The [telemetry accumulator](../AgentSessions/Telemetry/CodexTelemetryAccumulator.swift) still attributes cumulative usage from the turn model. Compare response IDs and usage counts across both record families before changing attribution or summing counters.
+- Claude assistant content can carry `citations`. The [transcript parser](../AgentSessions/Services/ClaudeSessionParser.swift) reads content blocks without surfacing citation links. Check whether citations have stable source references and text offsets before exposing them, using redacted tests for missing and malformed references.
 
 ### Explain nil telemetry in the real-session replay
 > **partial** · sev: low · urg: low · verified 2026-11-02

@@ -76,11 +76,17 @@ enum GrokSessionParser {
     }
 
     static func parseFile(at url: URL) -> Session? {
-        build(url: url, lineLimit: previewLineLimit, includeEvents: false, allowLargeFile: true)
+        if GrokUnifiedStoreReader.matches(url) {
+            return GrokUnifiedStoreReader.parse(at: url, includeEvents: false)
+        }
+        return build(url: url, lineLimit: previewLineLimit, includeEvents: false, allowLargeFile: true)
     }
 
     static func parseFileFull(at url: URL, allowLargeFile: Bool = false, forSearch: Bool = false) -> Session? {
-        build(url: url, lineLimit: nil, includeEvents: true, allowLargeFile: allowLargeFile, forSearch: forSearch)
+        if GrokUnifiedStoreReader.matches(url) {
+            return GrokUnifiedStoreReader.parse(at: url, includeEvents: true, forSearch: forSearch)
+        }
+        return build(url: url, lineLimit: nil, includeEvents: true, allowLargeFile: allowLargeFile, forSearch: forSearch)
     }
 
     private static func build(url: URL, lineLimit: Int?, includeEvents: Bool, allowLargeFile: Bool, forSearch: Bool = false) -> Session? {

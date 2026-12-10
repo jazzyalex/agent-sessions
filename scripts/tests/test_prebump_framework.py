@@ -392,11 +392,12 @@ def test_unrelated_env_var_does_not_skip_the_opencode_api_key(tmp_path, monkeypa
     assert env["OPENAI_API_KEY"] == "sk-openai"
 
 
-def test_real_opencode_config_names_the_moonshot_key():
+def test_real_opencode_config_uses_credential_free_probe_models():
     config = json.loads((REPO / "docs/agent-support/agent-watch-config.json").read_text())
     prebump = config["agents"]["opencode"]["prebump"]
-    assert prebump["model"].startswith("moonshotai/")
-    assert prebump["opencode_api_key"] == _MOONSHOT_SPEC["opencode_api_key"]
+    models = [prebump["model"], *prebump["fallback_models"]]
+    assert all(model.startswith("opencode/") and model.endswith("-free") for model in models)
+    assert "opencode_api_key" not in prebump
 
 
 def test_prepare_auth_copies_support_files_without_strict_mode(tmp_path, monkeypatch):
