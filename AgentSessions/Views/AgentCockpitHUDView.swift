@@ -4674,6 +4674,9 @@ private struct HUDLimitsRowsPanel: View {
         .onChange(of: openCodeGoQuotaDemand, initial: true) { _, enabled in
             openCodeGoQuotaStore.setDemand(rateSurfaceID, enabled: enabled)
         }
+        .onChange(of: openCodeGoUsageEnabled) { _, enabled in
+            if !enabled { openCodeGoQuotaStore.reset() }
+        }
         .onDisappear {
             rateStore.setDemand(rateSurfaceID, nil)
             antigravityPaceStore.setDemand(rateSurfaceID, [])
@@ -4862,8 +4865,9 @@ private struct HUDLimitsRowsPanel: View {
                     formatUsageMonthlyResetLabel($0)
                 }
                 HStack(spacing: 0) {
-                    Text(verbatim: "Mo: ")
+                    Text("Mo:", comment: "Monthly quota window label in Quota Meter, shown before the OpenCode Go monthly percentage. Keep it as short as the 5h and Wk labels.")
                         .foregroundStyle(.secondary)
+                    Text(verbatim: " ")
                     Text(verbatim: monthly.compactPercentLabel(showUsed: mode == .used))
                         .foregroundStyle(pctColor)
                     if let resetText {

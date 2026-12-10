@@ -1,4 +1,5 @@
 import Combine
+import CryptoKit
 import Foundation
 
 struct OpenCodeGoQuotaSnapshot: Equatable, Sendable {
@@ -133,17 +134,72 @@ enum OpenCodeGoQuotaError: Error, Equatable, Sendable {
     }
 }
 
+/// A resolved OpenCode API key and where it came from. `fingerprint` identifies the
+/// credential without keeping a second copy of the key around for comparisons.
+struct OpenCodeGoCredential: Equatable, Sendable {
+    enum Source: Equatable, Sendable {
+        case environment(String)
+        case authFile(URL, providerKey: String)
+    }
+
+    let token: String
+    let source: Source
+    /// True for `OPENCODE_GO_API_KEY` and the `opencode-go` auth entry.
+    let isGoSpecific: Bool
+
+    var fingerprint: String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 enum OpenCodeGoAuthResolver {
+    static let goEnvironmentKey = "OPENCODE_GO_API_KEY"
+    static let genericEnvironmentKey = "OPENCODE_API_KEY"
+    static let goProviderKey = "opencode-go"
+    static let genericProviderKey = "opencode"
+
+    /// Explicit Go credentials win over generic ones across every source:
+    /// `OPENCODE_GO_API_KEY`, then an `opencode-go` entry in any auth.json, then
+    /// `OPENCODE_API_KEY`, then an `opencode` entry in any auth.json.
+    static func resolveCredential(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> OpenCodeGoCredential? {
+        let files = authFileCandidates(environment: environment, homeDirectory: homeDirectory)
+            .compactMap { url in readAuthObject(from: url).map { (url, $0) } }
+
+        func fromEnvironment(_ key: String, goSpecific: Bool) -> OpenCodeGoCredential? {
+            guard let raw = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            return OpenCodeGoCredential(token: raw, source: .environment(key), isGoSpecific: goSpecific)
+        }
+
+        func fromFiles(_ providerKey: String, goSpecific: Bool) -> OpenCodeGoCredential? {
+            for (url, object) in files {
+                if let token = apiKey(in: object[providerKey]) {
+                    return OpenCodeGoCredential(token: token,
+                                                source: .authFile(url, providerKey: providerKey),
+                                                isGoSpecific: goSpecific)
+                }
+            }
+            return nil
+        }
+
+        return fromEnvironment(goEnvironmentKey, goSpecific: true)
+            ?? fromFiles(goProviderKey, goSpecific: true)
+            ?? fromEnvironment(genericEnvironmentKey, goSpecific: false)
+            ?? fromFiles(genericProviderKey, goSpecific: false)
+    }
+
     static func resolveToken(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> String? {
-        for key in ["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY"] {
-            if let raw = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
-                return raw
-            }
-        }
+        resolveCredential(environment: environment, homeDirectory: homeDirectory)?.token
+    }
 
+    static func authFileCandidates(environment: [String: String], homeDirectory: URL) -> [URL] {
         let dataHome: URL
         if let xdgData = environment["XDG_DATA_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines), !xdgData.isEmpty {
             dataHome = URL(fileURLWithPath: xdgData, isDirectory: true)
@@ -158,53 +214,55 @@ enum OpenCodeGoAuthResolver {
             configHome = homeDirectory.appendingPathComponent(".config", isDirectory: true)
         }
 
-        let candidates = [
+        return [
             dataHome.appendingPathComponent("opencode/auth.json"),
             configHome.appendingPathComponent("opencode/auth.json"),
             homeDirectory.appendingPathComponent(".opencode/auth.json")
         ]
-
-        for url in candidates {
-            if let token = readToken(from: url) {
-                return token
-            }
-        }
-        return nil
     }
 
-    static func readToken(from url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+    private static func readAuthObject(from url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// Only OpenCode's `api` credential type carries a key the usage endpoint accepts.
+    /// OAuth (`access`/`refresh`), `wellknown`, untyped, and bare-string entries are ignored.
+    static func apiKey(in entry: Any?) -> String? {
+        guard let dict = entry as? [String: Any],
+              (dict["type"] as? String) == "api",
+              let raw = dict["key"] as? String else {
             return nil
         }
-        for providerKey in ["opencode-go", "opencode"] {
-            guard let entry = object[providerKey] else { continue }
-            if let raw = entry as? String {
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty { return trimmed }
-            } else if let dict = entry as? [String: Any] {
-                for field in ["key", "token", "apiKey", "access"] {
-                    if let raw = dict[field] as? String {
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { return trimmed }
-                    }
-                }
-            }
-        }
-        return nil
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 }
 
 enum OpenCodeGoQuotaProbe {
-    static let endpoint = URL(string: "https://opencode.ai/inference/go/v1/usage")!
+    static let productionEndpoint = URL(string: "https://opencode.ai/inference/go/v1/usage")!
+
+    /// Debug builds can point at a local synthetic server for UI checks
+    /// (`AS_TEST_OPENCODE_GO_USAGE_URL=http://127.0.0.1:<port>/usage`). Only loopback
+    /// hosts are accepted, so a key is never sent anywhere else.
+    static var endpoint: URL {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["AS_TEST_OPENCODE_GO_USAGE_URL"],
+           let url = URL(string: raw),
+           url.scheme == "http",
+           url.host == "127.0.0.1" || url.host == "localhost" {
+            return url
+        }
+        #endif
+        return productionEndpoint
+    }
 
     static func fetch(
-        token: String? = nil,
+        token: String,
         session: URLSession = .shared
     ) async -> Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError> {
-        let resolved = token?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeToken = (resolved?.isEmpty == false ? resolved : nil) ?? OpenCodeGoAuthResolver.resolveToken()
-        guard let activeToken else {
+        let activeToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !activeToken.isEmpty else {
             return .failure(.missingKey)
         }
 
@@ -248,7 +306,13 @@ enum OpenCodeGoQuotaProbe {
 
 @MainActor
 final class OpenCodeGoQuotaStore: ObservableObject {
+    typealias CredentialResolver = () -> OpenCodeGoCredential?
+    typealias Fetcher = (String) async -> Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError>
+
     static let shared = OpenCodeGoQuotaStore()
+
+    static let refreshInterval: TimeInterval = 120
+    static let pollInterval: Duration = .seconds(15)
 
     enum State: Equatable {
         case loading
@@ -276,14 +340,31 @@ final class OpenCodeGoQuotaStore: ObservableObject {
     @Published private(set) var state: State = .loading
     @Published private(set) var refreshing = false
 
+    /// Fingerprint of the credential `state` belongs to. Any snapshot in `state`
+    /// was read with this credential; a different or missing credential clears it.
+    private(set) var boundFingerprint: String?
+
+    private let resolveCredential: CredentialResolver
+    private let fetch: Fetcher
+    private let now: () -> Date
+
     private var demands: Set<UUID> = []
     private var active = false
-    private var generation = 0
     private var polling: Task<Void, Never>?
-    private var inFlight: Task<Void, Never>?
+    private var inFlight: (id: UUID, task: Task<Void, Never>)?
     private var nextRefreshAt: Date?
 
-    private init() {}
+    init(
+        resolveCredential: @escaping CredentialResolver = { OpenCodeGoAuthResolver.resolveCredential() },
+        fetch: @escaping Fetcher = { await OpenCodeGoQuotaProbe.fetch(token: $0) },
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.resolveCredential = resolveCredential
+        self.fetch = fetch
+        self.now = now
+    }
+
+    var isRequestInFlight: Bool { inFlight != nil }
 
     func setDemand(_ surface: UUID, enabled: Bool) {
         if enabled {
@@ -295,19 +376,22 @@ final class OpenCodeGoQuotaStore: ObservableObject {
         guard nextActive != active else { return }
 
         active = nextActive
-        generation += 1
         polling?.cancel()
         polling = nil
         guard nextActive else {
             nextRefreshAt = nil
+            cancelInFlight()
             return
         }
 
-        let now = Date()
-        if let snapshot = state.visibleSnapshot(at: now), now.timeIntervalSince(snapshot.observedAt) < 120 {
-            nextRefreshAt = snapshot.observedAt.addingTimeInterval(120)
+        let credential = bindCredential()
+        let current = now()
+        if credential != nil,
+           let snapshot = state.visibleSnapshot(at: current),
+           current.timeIntervalSince(snapshot.observedAt) < Self.refreshInterval {
+            nextRefreshAt = snapshot.observedAt.addingTimeInterval(Self.refreshInterval)
         } else {
-            if state.visibleSnapshot(at: now) == nil {
+            if credential != nil, state.visibleSnapshot(at: current) == nil {
                 state = .loading
             }
             nextRefreshAt = nil
@@ -315,37 +399,91 @@ final class OpenCodeGoQuotaStore: ObservableObject {
         }
         polling = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: Self.pollInterval)
                 guard !Task.isCancelled, let self else { return }
-                if let nextRefreshAt = self.nextRefreshAt, nextRefreshAt <= Date() {
-                    self.refresh()
-                }
+                self.pollTick()
             }
+        }
+    }
+
+    /// One polling step: pick up a changed or removed key right away, otherwise
+    /// refresh once the cached reading is due.
+    func pollTick() {
+        guard active else { return }
+        let previous = boundFingerprint
+        let credential = bindCredential()
+        if credential?.fingerprint != previous {
+            refresh()
+        } else if let nextRefreshAt, nextRefreshAt <= now() {
+            refresh()
         }
     }
 
     func refresh() {
         guard active, inFlight == nil else { return }
-        let requestedGeneration = generation
-        refreshing = true
-        inFlight = Task {
-            let result = await OpenCodeGoQuotaProbe.fetch()
-            inFlight = nil
-            refreshing = false
-            guard requestedGeneration == generation else {
-                refresh()
-                return
-            }
-
-            let now = Date()
-            switch result {
-            case .success(let snapshot):
-                state = .ready(snapshot)
-                nextRefreshAt = now.addingTimeInterval(120)
-            case .failure(let error):
-                state = state.afterFailure(error, at: now)
-                nextRefreshAt = error.canRetry ? now.addingTimeInterval(120) : nil
-            }
+        guard let credential = bindCredential() else {
+            // Keep checking so a key added later is picked up.
+            nextRefreshAt = now().addingTimeInterval(Self.refreshInterval)
+            return
         }
+
+        let requestID = UUID()
+        let fingerprint = credential.fingerprint
+        let fetch = self.fetch
+        refreshing = true
+        let task = Task { [weak self] in
+            let result = await fetch(credential.token)
+            self?.complete(requestID: requestID, fingerprint: fingerprint, result: result)
+        }
+        inFlight = (requestID, task)
+    }
+
+    /// Clears everything read so far, e.g. when tracking is turned off.
+    func reset() {
+        cancelInFlight()
+        boundFingerprint = nil
+        state = .loading
+        nextRefreshAt = nil
+    }
+
+    private func complete(requestID: UUID,
+                          fingerprint: String,
+                          result: Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError>) {
+        // Only the request this store is still waiting for may change state.
+        guard inFlight?.id == requestID else { return }
+        inFlight = nil
+        refreshing = false
+        guard active, boundFingerprint == fingerprint else { return }
+
+        let current = now()
+        switch result {
+        case .success(let snapshot):
+            state = .ready(snapshot)
+            nextRefreshAt = current.addingTimeInterval(Self.refreshInterval)
+        case .failure(let error):
+            state = state.afterFailure(error, at: current)
+            nextRefreshAt = error.canRetry ? current.addingTimeInterval(Self.refreshInterval) : nil
+        }
+    }
+
+    /// Resolves the current credential and drops any state read with a different one.
+    @discardableResult
+    private func bindCredential() -> OpenCodeGoCredential? {
+        let credential = resolveCredential()
+        let fingerprint = credential?.fingerprint
+        guard fingerprint != boundFingerprint || (credential == nil && state != .unavailable(.missingKey)) else {
+            return credential
+        }
+        cancelInFlight()
+        boundFingerprint = fingerprint
+        nextRefreshAt = nil
+        state = credential == nil ? .unavailable(.missingKey) : .loading
+        return credential
+    }
+
+    private func cancelInFlight() {
+        inFlight?.task.cancel()
+        inFlight = nil
+        refreshing = false
     }
 }
