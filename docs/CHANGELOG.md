@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixes
 
+- **The floating Quota Meter keeps updating while you work in other apps.** It refreshes quota even when unpinned and pauses its background polling when you minimize, hide, or close it.
 - **Quota Meter in the menu bar no longer clips its last rows.** On macOS 26 the open notch stayed at a fixed height, so rows that loaded after opening, such as Antigravity quota, spilled below it. It now grows and shrinks with its content.
 
 ## [8.0] - 2026-12-03

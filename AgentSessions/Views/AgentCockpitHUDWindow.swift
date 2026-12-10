@@ -119,7 +119,9 @@ final class QuotaMeterWindowController: NSObject, NSWindowDelegate {
 
     private var makeRootView: (() -> AnyView)?
     private var window: NSWindow?
+    private let pollingSurfaceID = UUID()
     private var terminationObserver: NSObjectProtocol?
+    private var appVisibilityObservers: [NSObjectProtocol] = []
 
     func configure(rootView: @escaping () -> AnyView) {
         makeRootView = rootView
@@ -131,11 +133,18 @@ final class QuotaMeterWindowController: NSObject, NSWindowDelegate {
                 UserDefaults.standard.set(self?.window?.isVisible ?? false, forKey: Self.openAtQuitKey)
             }
         }
+        appVisibilityObservers = [NSApplication.didHideNotification, NSApplication.didUnhideNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: NSApp, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updatePollingVisibility() }
+            }
+        }
     }
 
     func show() {
         if let window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
+            updatePollingVisibility()
             return
         }
         guard let makeRootView else { return }
@@ -175,13 +184,31 @@ final class QuotaMeterWindowController: NSObject, NSWindowDelegate {
         }
         self.window = window
         window.makeKeyAndOrderFront(nil)
+        updatePollingVisibility()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        guard let minimized = notification.object as? NSWindow, minimized === window else { return }
+        updatePollingVisibility()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        guard let restored = notification.object as? NSWindow, restored === window else { return }
+        updatePollingVisibility()
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
+        QuotaMeterPollingRegistry.set(pollingSurfaceID, nil)
         // Removing the content runs SwiftUI's onDisappear, as closing the scene window did.
         closing.contentView = nil
         window = nil
+    }
+
+    private func updatePollingVisibility() {
+        guard let window else { return }
+        let isVisible = window.isVisible && !window.isMiniaturized && !NSApp.isHidden
+        QuotaMeterPollingRegistry.set(pollingSurfaceID, .window(isVisible: isVisible))
     }
 
     @ViewBuilder

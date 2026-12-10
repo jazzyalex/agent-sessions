@@ -83,6 +83,7 @@ final class ClaudeUsageModel: ObservableObject {
     @Published var weeklyBurnRateEstimate: UsageLimitBurnRateEstimate? = nil
 
     private var sourceManager: ClaudeUsageSourceManager?
+    private var visibilityUpdateTask: Task<Void, Never>?
     /// Invalidates callbacks already queued by a stopped source manager. The
     /// callbacks deliberately yield before touching published state, so manager
     /// identity must survive that suspension explicitly.
@@ -158,8 +159,7 @@ final class ClaudeUsageModel: ObservableObject {
         propagateVisibility()
     }
 
-    /// Called by the cockpit HUD window. When `pinned`, the cockpit is always on top
-    /// and should poll even when the app loses focus (treated like menu bar visibility).
+    /// When `pinned`, keep polling behind other apps at the menu bar cadence.
     func setCockpitVisible(_ visible: Bool, pinned: Bool) {
         cockpitVisible = visible
         cockpitPinned = visible && pinned
@@ -170,13 +170,16 @@ final class ClaudeUsageModel: ObservableObject {
         // Treat the in-app strip as non-visible while the app is inactive to avoid
         // background polling. Menu bar visibility should remain effective even when
         // the app is inactive so the user can still read live usage in the menu bar.
-        // A pinned cockpit window is treated like the menu bar (always-on polls).
-        let mgr = self.sourceManager
+        // A cockpit surface asking for background polling uses the same cadence.
+        guard let sourceManager else { return }
         let menuVisible = self.menuVisible || self.cockpitPinned
         let stripVisible = self.stripVisible || self.cockpitVisible
         let appIsActive = self.appIsActive
-        Task.detached {
-            await mgr?.setVisibility(menuVisible: menuVisible, stripVisible: stripVisible, appIsActive: appIsActive)
+        let previousUpdate = visibilityUpdateTask
+        visibilityUpdateTask = Task { [weak self] in
+            await previousUpdate?.value
+            guard self?.sourceManager === sourceManager else { return }
+            await sourceManager.setVisibility(menuVisible: menuVisible, stripVisible: stripVisible, appIsActive: appIsActive)
         }
     }
 

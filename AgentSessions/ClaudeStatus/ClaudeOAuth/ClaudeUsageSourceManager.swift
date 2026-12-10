@@ -395,6 +395,7 @@ actor ClaudeUsageSourceManager {
     }
 
     private var visibilityContext = OAuthVisibilityContext()
+    private var tmuxVisibilityUpdateTask: Task<Void, Never>?
     private var visible: Bool { visibilityContext.effectiveVisible }
 
     // OAuth
@@ -558,10 +559,7 @@ actor ClaudeUsageSourceManager {
         )
 
         if usingTmuxFallback || mode == .tmuxOnly {
-            let adapter = tmuxAdapter
-            Task.detached {
-                await adapter?.setVisibility(menuVisible: menuVisible, stripVisible: stripVisible, appIsActive: appIsActive)
-            }
+            forwardTmuxVisibility()
             if shouldRetryOAuth {
                 wakeOAuthForVisibleTransition()
             }
@@ -1664,7 +1662,6 @@ actor ClaudeUsageSourceManager {
 
         let handler = self.snapshotHandler
         let availHandler = self.availabilityHandler
-        let ctx = visibilityContext
 
         await adapter.start(
             handler: { snap in
@@ -1673,11 +1670,24 @@ actor ClaudeUsageSourceManager {
             },
             availabilityHandler: { a in availHandler?(a) }
         )
-        await adapter.setVisibility(
-            menuVisible: ctx.menuVisible,
-            stripVisible: ctx.stripVisible,
-            appIsActive: ctx.appIsActive
-        )
+        if tmuxAdapter === adapter {
+            forwardTmuxVisibility()
+        }
+    }
+
+    private func forwardTmuxVisibility() {
+        guard let adapter = tmuxAdapter else { return }
+        let context = visibilityContext
+        let previousUpdate = tmuxVisibilityUpdateTask
+        tmuxVisibilityUpdateTask = Task { [weak self] in
+            await previousUpdate?.value
+            guard await self?.tmuxAdapter === adapter else { return }
+            await adapter.setVisibility(
+                menuVisible: context.menuVisible,
+                stripVisible: context.stripVisible,
+                appIsActive: context.appIsActive
+            )
+        }
     }
 
     private func deactivateTmuxFallback() async {

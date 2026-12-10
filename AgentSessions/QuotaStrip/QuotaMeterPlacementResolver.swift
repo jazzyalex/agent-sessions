@@ -100,24 +100,23 @@ enum QuotaMeterPlacementDefaults {
     }
 }
 
-/// The usage models' cockpit signal, combined over every Quota Meter surface on screen.
-/// The strip stays on screen like a pinned window, so it always counts as pinned.
+/// An open meter can be minimized. Only an available surface needs quota polling.
 struct QuotaMeterPollingSignal: Equatable {
     enum Surface: Equatable {
-        case window(pinned: Bool)
+        case window(isVisible: Bool)
         case strip
     }
 
-    let visible: Bool
-    let pinned: Bool
+    let isOpen: Bool
+    let hasPollingDemand: Bool
 
     static func combine(_ surfaces: [Surface]) -> QuotaMeterPollingSignal {
-        let pinned = surfaces.contains { surface in
+        let hasPollingDemand = surfaces.contains { surface in
             switch surface {
-            case .window(let pinned): return pinned
+            case .window(let isVisible): return isVisible
             case .strip: return true
             }
         }
-        return QuotaMeterPollingSignal(visible: !surfaces.isEmpty, pinned: pinned)
+        return QuotaMeterPollingSignal(isOpen: !surfaces.isEmpty, hasPollingDemand: hasPollingDemand)
     }
 }
