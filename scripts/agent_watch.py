@@ -317,7 +317,7 @@ def _run_cmd(argv: list[str], timeout: int) -> tuple[int, str, str]:
         return 126, "", f"Cannot execute {argv[0]}: {exc}"
 
 
-def _read_verified_versions_from_matrix(matrix_path: Path) -> dict[str, str]:
+def _read_verified_versions_from_matrix(matrix_path: Path, *, field: str = "max_verified_version") -> dict[str, str]:
     """
     Minimal YAML reader for the specific support matrix shape.
     Avoids external dependencies (PyYAML).
@@ -350,7 +350,7 @@ def _read_verified_versions_from_matrix(matrix_path: Path) -> dict[str, str]:
             continue
 
         # Field line (4-space indent): "    max_verified_version: "0.73.0""
-        m_ver = re.match(r'^\s{4}max_verified_version:\s*"?(.*?)"?\s*$', line)
+        m_ver = re.match(rf'^\s{{4}}{re.escape(field)}:\s*"?(.*?)"?\s*$', line)
         if m_ver:
             versions[current_agent] = m_ver.group(1).strip()
 
@@ -417,10 +417,17 @@ def _run_installed_version_cmds(agent_cfg: dict[str, Any]) -> tuple[list[str] | 
     if not candidates:
         return None, 127, "", "missing installed_version_cmd", None
 
-    first_result: tuple[list[str], int, str, str, str | None] | None = None
+    first_result: tuple[list[str] | None, int, str, str, str | None] | None = None
     for argv in candidates:
         rc, stdout, stderr = _run_cmd(argv, timeout=10)
         text = "\n".join(part for part in (stdout, stderr) if part)
+        denied = agent_cfg.get("exclude_installed_version_pattern")
+        if denied and re.search(denied, text):
+            result: tuple[list[str] | None, int, str, str, str | None] = (
+                None, 1, "", "binary belongs to a different CLI", None)
+            if first_result is None:
+                first_result = result
+            continue
         parsed = _extract_semver(text) or (stdout.split()[0] if stdout else None)
         result = (argv, rc, stdout, stderr, parsed)
         if first_result is None:
@@ -3395,6 +3402,92 @@ def _observed_event_count(fingerprint: dict[str, Any] | None) -> int | None:
     return None
 
 
+def _grok_unified_schema_fingerprint(path: Path, max_lines: int) -> dict[str, Any]:
+    """Inspect the committed conversation root, keeping record contents out of reports."""
+    from contextlib import closing
+    from uuid import UUID
+    from cursor_sqlite_probe import _data_fields, _parse_proto_fields
+
+    result: dict[str, Any] = {"file": str(path), "store": "unified", "type_keys": {},
+                              "type_counts": {}, "parsed_lines": 0, "parse_errors": 0}
+    keys: dict[str, set[str]] = {}
+    counts: dict[str, int] = {}
+    tool_calls, tool_results = set(), set()
+
+    def record(bucket, value):
+        keys.setdefault(bucket, set()).update(value)
+
+    def invalid():
+        return dict(result, read_failed=True, error="invalid_grok_unified_session", parse_errors=1)
+
+    try:
+        sidecar = path.with_name("meta.json")
+        if path.is_symlink() or sidecar.is_symlink() or sidecar.stat().st_size > 65_536:
+            return invalid()
+        meta = json.loads(sidecar.read_bytes())
+        if (type(meta["schemaVersion"]) is not int or meta["schemaVersion"] != 1
+                or UUID(meta["sessionId"]) != UUID(path.parent.name)
+                or meta.get("isArchived") is True):
+            return invalid()
+        record("unified.meta", meta)
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("BEGIN")
+
+            def item(key, *, table="ItemTable"):
+                row = db.execute(f"SELECT value FROM {table} WHERE key=? AND length(value)<=?",
+                                 (key, 8 * 1024 * 1024)).fetchone()
+                return row[0] if row else None
+
+            manifest = json.loads(item("agentHost:sessionManifest"))
+            root_id = manifest["latestRootBlobIdHex"]
+            if (type(manifest["manifestVersion"]) is not int or manifest["manifestVersion"] != 1
+                    or UUID(manifest["sessionId"]) != UUID(meta["sessionId"])
+                    or not re.fullmatch(r"[0-9a-f]{64}", root_id)):
+                return invalid()
+            record("unified.manifest", manifest)
+            for name in ("listingProjection", "turnModel"):
+                raw = item(f"agentHost:{name}")
+                if raw is not None:
+                    record(f"unified.{name}", json.loads(raw))
+
+            root = item("agentKv:blob:" + root_id, table="cursorDiskKV")
+            fields = _parse_proto_fields(root) if isinstance(root, bytes) and len(root) <= 1024 * 1024 else None
+            ids = _data_fields(fields, 1) if fields else []
+            if not ids or len(ids) > 16_384 or any(len(value) != 32 for value in ids):
+                return invalid()
+            record("unified.root", (f"{field}:{wire}" for field, wire, _ in fields))
+            total_bytes = 0
+            for message_id in ids[-max(1, max_lines):]:
+                raw = item("agentKv:blob:" + message_id.hex(), table="cursorDiskKV")
+                total_bytes += len(raw)
+                if total_bytes > 32 * 1024 * 1024:
+                    return invalid()
+                message = json.loads(raw)
+                role, content = message["role"], message["content"]
+                if not isinstance(role, str) or not isinstance(content, (str, list)):
+                    return invalid()
+                # Unknown role and block names still show up as additive format changes.
+                bucket = f"unified.message.{role}.{'text' if isinstance(content, str) else 'blocks'}"
+                record(bucket, message)
+                counts[bucket] = counts.get(bucket, 0) + 1
+                if isinstance(content, list):
+                    for block in content:
+                        kind = block["type"]
+                        record(f"unified.block.{kind}", block)
+                        call_id = block.get("toolCallId")
+                        if isinstance(call_id, str) and call_id:
+                            if (role, kind) == ("assistant", "tool-call"):
+                                tool_calls.add(call_id)
+                            elif (role, kind) == ("tool", "tool-result"):
+                                tool_results.add(call_id)
+    except (OSError, ValueError, AttributeError, TypeError, KeyError, sqlite3.Error):
+        return invalid()
+    if tool_calls & tool_results:
+        record("unified.completed_tool", ())
+    return dict(result, type_keys={key: sorted(values) for key, values in sorted(keys.items())},
+                type_counts=counts, parsed_lines=sum(counts.values()))
+
+
 def _grok_session_schema_fingerprint(path: Path, max_lines: int) -> dict[str, Any]:
     """Fingerprint a Grok session directory from its `chat_history.jsonl`.
 
@@ -3475,6 +3568,8 @@ def _schema_fingerprint_for_agent(agent_name: str, path: Path, max_lines: int) -
     if agent_name == "kimi":
         return _kimi_wire_schema_fingerprint(path, max_lines=max_lines)
     if agent_name == "grok":
+        if path.name == "session.sqlite":
+            return _grok_unified_schema_fingerprint(path, max_lines=max_lines)
         return _grok_session_schema_fingerprint(path, max_lines=max_lines)
     if agent_name == "fx":
         return _fx_session_schema_fingerprint(path, max_lines=max_lines)
@@ -4909,10 +5004,10 @@ def _opencode_v2_required_field_violations(row_type: str, data: dict[str, Any]) 
 
 
 def _opencode_v2_store_fingerprint(
-    conn: sqlite3.Connection, db_path: Path, *, max_messages: int
+    conn: sqlite3.Connection, db_path: Path, *, max_messages: int, max_parts: int
 ) -> dict[str, Any] | None:
     """
-    Fingerprint the newest OpenCode 2.x sessions from session_v2 + session_message.
+    Fingerprint the newest OpenCode 2.x sessions, including split assistant parts.
 
     Unions the newest _LOCAL_SCHEMA_SAMPLE_COUNT unarchived sessions written
     by the newest session's version, as the other agents' weekly samples do,
@@ -4956,6 +5051,8 @@ def _opencode_v2_store_fingerprint(
     parse_errors = 0
     rows_parsed = 0
     required_field_violations: dict[str, int] = {}
+    parts_left = max(0, max_parts)
+    part_rows_parsed = 0
 
     def _add(event_type: str, obj: dict[str, Any]) -> None:
         type_counts[event_type] = type_counts.get(event_type, 0) + 1
@@ -4968,7 +5065,7 @@ def _opencode_v2_store_fingerprint(
     for session in v2_rows:
         _add("session_v2", {k: session[k] for k in session.keys()})
         rows.extend(conn.execute(
-            "SELECT type, data FROM session_message WHERE session_id = ? ORDER BY seq LIMIT ?;",
+            "SELECT id, session_id, type, data FROM session_message WHERE session_id = ? ORDER BY seq LIMIT ?;",
             (session["id"], max(0, int(max_messages))),
         ).fetchall())
     for row in rows:
@@ -4982,13 +5079,41 @@ def _opencode_v2_store_fingerprint(
             # unreadable to the app as invalid JSON.
             parse_errors += 1
             continue
-        violations = _opencode_v2_required_field_violations(str(row["type"]), data)
+        row_type = str(row["type"])
+        inline = data.get("content")
+        if "session_part" in tables and row_type == "assistant" and isinstance(inline, list):
+            external = []
+            stored_parts = conn.execute(
+                "SELECT data FROM session_part WHERE session_id = ? AND message_id = ? "
+                "ORDER BY ordinal LIMIT ?;",
+                (row["session_id"], row["id"], parts_left + 1),
+            )
+            for stored_part in stored_parts:
+                if parts_left == 0:
+                    parse_errors += 1
+                    required_field_violations["session_part.sample_limit"] = (
+                        required_field_violations.get("session_part.sample_limit", 0) + 1
+                    )
+                    break
+                parts_left -= 1
+                try:
+                    item = json.loads(stored_part["data"])
+                except (TypeError, ValueError):
+                    parse_errors += 1
+                    continue
+                if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+                    parse_errors += 1
+                    continue
+                external.append(item)
+                part_rows_parsed += 1
+            data["content"] = external + inline
+        violations = _opencode_v2_required_field_violations(row_type, data)
         if violations:
             # The row parses but the reader cannot use it; gate it like a parse error.
             parse_errors += 1
             for problem in violations:
                 required_field_violations[problem] = required_field_violations.get(problem, 0) + 1
-        for bucket, obj in _opencode_v2_message_buckets(str(row["type"]), data):
+        for bucket, obj in _opencode_v2_message_buckets(row_type, data):
             _add(bucket, obj)
         rows_parsed += 1
     return {
@@ -5002,7 +5127,7 @@ def _opencode_v2_store_fingerprint(
         # Physical rows, so nested buckets do not inflate the thin-sample and
         # nonempty-observation gates. A session header alone counts as zero.
         "parsed_messages": rows_parsed,
-        "part_rows_parsed": 0,
+        "part_rows_parsed": part_rows_parsed,
         "parse_errors": parse_errors,
         "required_field_violations": dict(sorted(required_field_violations.items())),
     }
@@ -5047,9 +5172,12 @@ def _opencode_sqlite_latest_session_schema_fingerprint(
         }
 
     try:
-        # OpenCode 2.x writes new sessions only to session_v2/session_message
-        # (the v1 tables stay, frozen). Sample the store being written.
-        v2_fp = _opencode_v2_store_fingerprint(conn, db_path, max_messages=max_messages)
+        # Keep message envelopes and split parts on the same read snapshot
+        # while the CLI is still appending or moving parts.
+        conn.execute("BEGIN")
+        v2_fp = _opencode_v2_store_fingerprint(
+            conn, db_path, max_messages=max_messages, max_parts=max_parts
+        )
         if v2_fp is not None:
             return v2_fp
         session_row = conn.execute(
@@ -5581,17 +5709,20 @@ def _baseline_type_keys_for_agent(agent_name: str, baseline_paths: list[str]) ->
             if bp.exists():
                 fps.append(_cursor_transcript_schema_fingerprint(bp, max_lines=5000))
     elif agent_name == "grok":
-        # Keyed off chat_history.jsonl only: the fingerprinter picks up the sibling
-        # summary.json itself, so listing the summary fixture separately would just
-        # fingerprint it twice.
         for p in filtered:
-            if not p.endswith("chat_history.jsonl"):
-                continue
             bp = Path(p)
-            if bp.exists():
+            if not bp.exists():
+                continue
+            if bp.name == "chat_history.jsonl":
                 fps.append(_grok_session_schema_fingerprint(bp, max_lines=5000))
+            elif bp.name == "unified-cli-schema.json":
+                fps.append(json.loads(bp.read_text(encoding="utf-8")))
 
     return _merge_type_keys(fps)
+
+
+def _grok_same_store_baseline(keys: dict[str, list[str]], unified: bool) -> dict[str, list[str]]:
+    return {key: values for key, values in keys.items() if key.startswith("unified.") == unified}
 
 
 def _merge_type_keys(fingerprints: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -7229,6 +7360,18 @@ def _run_prebump(
 
     for agent_name, agent_cfg in prebump_agents.items():
         pb = agent_cfg["prebump"]
+        if agent_name == "grok" and isinstance(pb.get("unified"), dict):
+            _, _, _, _, installed_grok = _run_installed_version_cmds(agent_cfg)
+            if installed_grok and _compare_semver(installed_grok, "2.0.0") in (0, 1):
+                pb = dict(pb, **pb["unified"])
+        if agent_name == "cursor" and agent_cfg.get("exclude_installed_version_pattern"):
+            _, _, _, stderr, parsed = _run_installed_version_cmds(
+                dict(agent_cfg, installed_version_fallback_cmds=[]))
+            if parsed is None:
+                entries.append({"agent": agent_name, "driver": pb.get("driver"), "ok": False,
+                                "error": "legacy_cursor_cli_unavailable", "evidence": {},
+                                "detail": stderr})
+                continue
         driver_name = pb.get("driver")
         driver = drv_mod.DRIVERS.get(driver_name) if isinstance(driver_name, str) else None
         agent_out = prebump_dir / agent_name
@@ -7412,10 +7555,13 @@ def _run_prebump(
         # F4: validate the session against the discover_session contract.
         if result.ok and result.session_path and result.session_path.exists():
             try:
+                discovery_home = Path(env.get("AGENT_WATCH_SESSION_HOME", str(sandbox)))
+                if driver_name == "grok_unified":
+                    discovery_home = Path(env.get("GROK_HOME") or discovery_home / ".grok").expanduser()
                 _validate_session_discovery(
                     result.session_path,
                     pb.get("discover_session") or {},
-                    Path(env.get("AGENT_WATCH_SESSION_HOME", str(sandbox))),
+                    discovery_home,
                     session_id=getattr(result, "session_id", None),
                 )
             except _DiscoveryViolation as exc:
@@ -7471,7 +7617,8 @@ def _run_prebump(
                 fp = _schema_fingerprint_for_agent(agent_name, result.session_path, max_lines=5000)
             schema_diff, fresh_matches = _prebump_schema_check(
                 fingerprint=fp,
-                baseline_type_keys=baseline_type_keys,
+                baseline_type_keys=_grok_same_store_baseline(baseline_type_keys, fp.get("store") == "unified")
+                if agent_name == "grok" else baseline_type_keys,
                 required_schema_buckets=_required_schema_buckets_for(pb, fp),
                 required_evidence_buckets=pb.get("required_evidence_buckets"),
                 agent_name=agent_name,
@@ -7689,6 +7836,13 @@ def main(argv: list[str]) -> int:
             if agent_name == "deepseek_harness" and installed_rc == 0:
                 installed = _extract_dsh_semver(installed_stdout) or installed
 
+        if (agent_name == "grok" and (agent_cfg.get("weekly") or {}).get("unified_local_schema")
+                and installed and _compare_semver(installed, "2.0.0") == -1):
+            legacy_versions = _read_verified_versions_from_matrix(
+                Path("docs/agent-support/agent-support-matrix.yml"), field="legacy_max_verified_version")
+            verified = legacy_versions.get(MATRIX_KEY_FOR_AGENT[agent_name]) or verified
+            verified_semver = _extract_semver(verified or "")
+
         upstream_sources = agent_cfg.get("upstream") or []
         upstream: str | None = None
         upstream_source_used: dict[str, Any] | None = None
@@ -7761,6 +7915,15 @@ def main(argv: list[str]) -> int:
                 weekly_details["price_coverage"] = workflow.price_coverage(
                     agent_name, local_schema_cfg, _read_json(Path("docs/prices-v2.json")))
             discovery_contract_cfg = (agent_cfg.get("weekly") or {}).get("discovery_path_contract")
+            if agent_name == "grok":
+                weekly_cfg = agent_cfg["weekly"]
+                unified_cfg = weekly_cfg.get("unified_local_schema")
+                uses_unified = installed and _compare_semver(installed, "2.0.0") in (0, 1)
+                if args.skip_update and unified_cfg:
+                    uses_unified = _newest_file(unified_cfg["roots"], unified_cfg["glob"]) is not None
+                if uses_unified:
+                    local_schema_cfg = unified_cfg
+                    discovery_contract_cfg = weekly_cfg.get("unified_discovery_path_contract")
             if isinstance(local_schema_cfg, dict):
                 kind = local_schema_cfg.get("kind")
                 roots = list(local_schema_cfg.get("roots") or [])
@@ -7768,6 +7931,10 @@ def main(argv: list[str]) -> int:
                 matrix_key = MATRIX_KEY_FOR_AGENT.get(agent_name)
                 baseline_paths = evidence.get(matrix_key or "", []) if matrix_key else []
                 baseline_type_keys = _baseline_type_keys_for_agent(agent_name, baseline_paths)
+                if agent_name == "grok":
+                    baseline_type_keys = _grok_same_store_baseline(
+                        baseline_type_keys, kind == "grok_unified_newest")
+
 
                 local_fp: dict[str, Any] | None = None
                 newest: Path | None = None
@@ -7792,6 +7959,15 @@ def main(argv: list[str]) -> int:
                         max_lines=int(local_schema_cfg.get("max_lines") or 5000),
                     )
                     roots = [str(dsh_integrity_contract.get("root"))] if dsh_integrity_contract.get("root") else roots
+                elif kind == "grok_unified_newest":
+                    recent = _newest_files(roots, glob, _LOCAL_SCHEMA_SAMPLE_COUNT)
+                    sampled = [_grok_unified_schema_fingerprint(p, max_lines=2500) for p in recent]
+                    if sampled:
+                        newest = recent[0]
+                        local_fp = dict(sampled[0], type_keys=_merge_type_keys(sampled))
+                        _set_sampled_total_parsed_lines(local_fp, sampled)
+                        _merge_sampled_parse_errors(local_fp, sampled)
+                        local_fp["sampled_files"] = [str(p) for p in recent]
                 elif kind in ("jsonl_newest", "kimi_wire_newest"):
                     max_lines = int(local_schema_cfg.get("max_lines") or 2500)
                     required_types = list(local_schema_cfg.get("required_types") or [])

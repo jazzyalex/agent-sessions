@@ -50,6 +50,8 @@ final class CodexStatusProbeSuppressionTests: XCTestCase {
         XCTAssertEqual(result.status, 0, result.stdout + result.stderr)
         let args = try String(contentsOf: fake.appendingPathComponent("args.txt"), encoding: .utf8)
         XCTAssertEqual(args, "-c\ncheck_for_update_on_startup=false\n")
+        let socket = try String(contentsOf: fake.appendingPathComponent("socket.txt"), encoding: .utf8)
+        XCTAssertTrue(socket.contains("/as-status-"), socket)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.stdout.utf8)) as? [String: Any])
         let weekly = try XCTUnwrap(json["weekly"] as? [String: Any])
         XCTAssertEqual(weekly["pct_left"] as? Int, 95)
@@ -93,6 +95,7 @@ final class CodexStatusProbeSuppressionTests: XCTestCase {
         #!/bin/bash
         dir="$(cd "$(dirname "$0")" && pwd)"
         printf '%s\\n' "$@" > "$dir/args.txt"
+        echo "${TMUX:-}" > "$dir/socket.txt"
         if [[ "$(cat "$dir/mode")" == "menu" ]]; then
           echo "  Update available · 0.1.0 → 0.2.0"
           echo "› 1. Update now (runs \\`npm install -g @openai/codex\\`)"
@@ -134,6 +137,7 @@ final class CodexStatusProbeSuppressionTests: XCTestCase {
         var environment = ProcessInfo.processInfo.environment
         environment["CODEX_BIN"] = fakeCodexDirectory.appendingPathComponent("codex").path
         environment["WORKDIR"] = fakeCodexDirectory.path
+        environment.removeValue(forKey: "TMUX_LABEL")
         environment["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (environment["PATH"] ?? "/usr/bin:/bin")
         process.environment = environment
 

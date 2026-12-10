@@ -37,14 +37,15 @@ extension SessionSourceDescriptor {
             isBinaryInstalled: isBinaryInstalled,
             isAvailable: { ctx in
                 let custom = ctx.customRoot(PreferencesKey.Paths.grokSessionsRootOverride)
-                let root = GrokSessionDiscovery(customRoot: custom).sessionsRoot()
-                if ctx.directoryExists(root) { return true }
+                let discovery = GrokSessionDiscovery(customRoot: custom)
+                if ctx.directoryExists(discovery.sessionsRoot()) || ctx.directoryExists(discovery.unifiedSessionsRoot()) { return true }
                 return isBinaryInstalled(ctx)
             },
             defaultEnabled: .whenAvailable,
             parseFullByPath: { url in GrokSessionParser.parseFileFull(at: url) },
             parseFullByIdentity: nil,
             searchUsesIdentityAtURL: nil,
+            artifactRevision: { GrokUnifiedStoreReader.revision(at: $0) },
             archive: ArchiveCapability(
                 backfillURLs: { defaults in
                     var map: [String: URL] = [:]
@@ -60,7 +61,18 @@ extension SessionSourceDescriptor {
                 sessionForBackfill: { sessionID, upstreamURL in
                     GrokSessionParser.parseFileFull(at: upstreamURL)
                         ?? SessionArchiveBackfill.minimalSession(source: .grok, id: sessionID, url: upstreamURL)
-                }
+                },
+                archiveUnit: { url in
+                    guard GrokUnifiedStoreReader.matches(url) else { return nil }
+                    return ArchiveUnit(root: url.deletingLastPathComponent(), isDirectory: true,
+                                       primaryRelativePath: url.lastPathComponent)
+                },
+                manifestEntries: { root, primary in
+                    guard primary == "session.sqlite" else { return [primary] }
+                    let wal = root.appendingPathComponent("session.sqlite-wal")
+                    return ["meta.json", primary] + (FileManager.default.fileExists(atPath: wal.path) ? [wal.lastPathComponent] : [])
+                },
+                requiresStableSnapshot: true
             ),
             supportsResume: true,
             resumeAgentLabel: "Grok CLI",

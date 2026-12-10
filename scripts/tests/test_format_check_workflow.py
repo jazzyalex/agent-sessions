@@ -57,6 +57,28 @@ def test_preflight_collects_expiry_and_model_actions_without_printing_secrets(tm
     assert {row["agent"] for row in report["owner_actions"]} == {"grok", "cline"}
 
 
+@pytest.mark.parametrize(("upstream", "version_report", "expected"), [
+    (None, {"channel": "stable", "latestVersion": "1.0.106"}, "1.0.106"),
+    ("1.0.107", {"channel": "stable", "latestVersion": "1.0.106"}, "1.0.107"),
+    ("1.0.105", {"channel": "stable", "latestVersion": "1.0.106"}, "1.0.106"),
+    ("1.0.105", {"channel": "beta", "latestVersion": "1.0.108"}, "1.0.105"),
+    (None, {"channel": "stable", "latestVersion": "1.0.108-beta.1"}, None),
+])
+def test_latest_uses_only_stable_grok_self_report(monkeypatch, upstream, version_report, expected):
+    import agent_watch_workflow as flow
+    monkeypatch.setattr(watch, "_fetch_upstream",
+                        lambda source, timeout: {"ok": bool(upstream), "version": upstream})
+    command = ["grok", "update", "--check", "--json"]
+    monkeypatch.setattr(flow, "_capture",
+                        lambda argv, timeout: (1, json.dumps(version_report), ""))
+    agent = {
+        "upstream": [{"kind": "cask"}],
+        "weekly": {"probes": [{"argv": command, "parse": "grok_update_json",
+                               "latest_version_key": "latestVersion"}]},
+    }
+    assert flow.latest(agent, 2) == expected
+
+
 def test_update_reprobes_path_and_rejects_ineffective_update(monkeypatch):
     import agent_watch_workflow as flow
     monkeypatch.setattr(flow.shutil, "which", lambda cmd: "/bin/" + cmd)
@@ -631,3 +653,25 @@ def test_hermes_weekly_unions_five_real_sessions(tmp_path):
     assert fp["sampled_sessions"] == 5
     assert fp["parsed_messages"] == 5
     assert fp["type_counts"]["message.assistant"] == 5
+
+
+
+def test_cline_probe_uses_active_codex_provider_and_preserves_explicit_model(tmp_path):
+    from agent_watch_prebump_drivers import ClineHeadlessDriver
+
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    credentials = settings / "providers.json"
+    credentials.write_text('{"lastUsedProvider":"openai-codex"}')
+    sessions = tmp_path / "sessions"
+    assert ClineHeadlessDriver._probe_model(sessions, "cline-free/fixture") == "gpt-6.1-sol"
+    assert ClineHeadlessDriver._probe_model(sessions, "explicit-model") == "explicit-model"
+    credentials.write_text('{"lastUsedProvider":"cline"}')
+    assert ClineHeadlessDriver._probe_model(sessions, "cline-free/fixture") == "cline-free/fixture"
+
+
+def test_grok_version_alias_is_excluded_from_legacy_cursor(monkeypatch):
+    import agent_watch_workflow as flow
+
+    monkeypatch.setattr(flow, "_capture", lambda *_: (0, "grok 2.0.15 (example) [unified]", ""))
+    assert flow._version(["cursor-agent", "--version"], 1, exclude=r"(?im)^grok\s") is None

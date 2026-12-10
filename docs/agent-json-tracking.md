@@ -18,6 +18,16 @@ Update this file when:
 
 ## Upstream Version Check Log
 
+### 2026-12-10 — Grok Build transition and local format follow-up
+
+Grok Build CLI 2.0.15 matched the SQLite baseline with a native tool call and result. Cursor's former CLI aliases now identify as Grok Build. Agent Sessions continues to read retained Cursor SQLite and JSONL transcripts under Cursor, and Grok Build provides `/resume-cursor` to import those sessions. Unified Grok transcripts, legacy Grok JSONL, and old Cursor stores keep their respective discovery paths. OpenClaw 2026.12.8 passed after its local agent database migrated from schema 38 to 45. Pi 1.9.1 and Cline 3.0.76 passed, with Cline using its active OpenAI Codex OAuth provider. [Grok Build release notes](https://docs.grok.com/build/whats-new) · [Cursor transition announcement](https://forum.cursor.com/t/cursor-is-now-grok-build/179623)
+
+Evidence: `scripts/probe_scan_output/agent_watch/20261210-233822-639204Z-p89640/report.json`, `scripts/probe_scan_output/agent_watch/20261210-233420-045716Z-p85013-prebump/report.json`, and `scripts/probe_scan_output/agent_watch/20261210-230933-368109Z-p46658-prebump/report.json`.
+
+### 2026-12-10 — stable CLI and format sweep
+
+Native tool sessions and weekly checks verified antigravity 1.5.28, claude 2.1.345, codex 0.176.0, copilot 1.0.124, hermes 1.0.0, kimi 2.10.0, opencode 2.5.1. Redacted fixtures cover Codex response accounting and world-state metadata, Claude request routing and optional transcript fields, and Kimi tool settlement. OpenCode now fingerprints split assistant parts and retains appended inline content in the transcript and search. The matrix records authentication, migration, and prerelease holds. Devin and fx remain steward-owned. Evidence `scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json`. The pricing manifest records Gemini efforts and applies documented OpenCode and Solar Mini discounts by usage date.
+
 ### 2026-12-01 — stable CLI and format sweep
 
 Native tool sessions cleared the latest stable Codex, Claude Code, Antigravity, Copilot, Hermes, Pi and Kimi builds. The installed DeepSeek Harness 0.2.2-rc.5 prerelease passed, and upstream 0.2.3-alpha.3 remains unverified. Redacted fixtures cover Codex compaction and inherited-session metadata, Claude provenance and request metadata, Antigravity system errors, Copilot context and tool inventory records, Hermes tool-call metadata, Kimi reply-model fields, and Cline terminal markers from retained sessions. Copilot cache-prefix route names are excluded from schema keys. Codex status, Claude status, and authenticated Claude usage passed. OpenCode, OpenClaw, Cursor, Grok, and Cline retain dated holds, and Devin and fx remain steward-owned. Evidence `scripts/probe_scan_output/agent_watch/20261202-003236-614315Z-p8633/report.json`. The two served manifests and bundled table preserve GPT-5.6 Sol promotional prices through November 30 and restore its list price on December 1. Gemini 4 Neon Standard pricing covers the two observed Antigravity effort variants.

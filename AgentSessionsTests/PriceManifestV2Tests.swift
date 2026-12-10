@@ -134,6 +134,45 @@ final class PriceManifestV2Tests: XCTestCase {
         }
     }
 
+    func testObservedGemini4EffortLabelsUseTheirExactModelRates() throws {
+        let snapshot = RunwayPriceTable.makeForTesting().snapshot()
+        for (slug, input, read, output) in [
+            ("gemini-4-neon-low", 3.0, 0.15, 15.0),
+            ("gemini-4-neon-high", 3.0, 0.15, 15.0),
+            ("gemini-4-hydrogen-low", 1.5, 0.075, 7.5),
+            ("gemini-4-hydrogen-medium", 1.5, 0.075, 7.5)
+        ] {
+            let price = try XCTUnwrap(snapshot.resolvedPrice(forModel: slug)?.price)
+            XCTAssertEqual(price.inputPerMTok, input, slug)
+            XCTAssertEqual(price.cachedInputPerMTok, read, slug)
+            XCTAssertEqual(price.outputPerMTok, output, slug)
+        }
+        XCTAssertNil(snapshot.resolvedPrice(forModel: "gemini-4-hydrogen-preview"))
+        XCTAssertNil(snapshot.resolvedPrice(forModel: "MODEL_PLACEHOLDER_M533"))
+    }
+
+    func testVendorPromotionsPreserveHistoricalRates() throws {
+        let snapshot = RunwayPriceTable.makeForTesting().snapshot()
+        for slug in ["opencode/deepseek-v4.1-flash", "deepseek-v4.1-flash-free"] {
+            let price = try XCTUnwrap(snapshot.resolvedPrice(forModel: slug)?.price)
+            XCTAssertEqual(price.effective(at: utc("2026-11-21T23:59:59Z")).inputPerMTok, 0.30)
+            let discounted = price.effective(at: utc("2026-11-22T00:00:00Z"))
+            XCTAssertEqual(discounted.inputPerMTok, 0.12)
+            XCTAssertEqual(discounted.cachedInputPerMTok, 0.0024)
+            XCTAssertEqual(discounted.outputPerMTok, 0.48)
+        }
+        let solar = try XCTUnwrap(snapshot.resolvedPrice(forModel: "cline-free/solar-mini4")?.price)
+        XCTAssertEqual(solar.effective(at: utc("2026-12-02T23:59:59Z")).inputPerMTok, 0.10)
+        let promotion = solar.effective(at: utc("2026-12-03T00:00:00Z"))
+        XCTAssertEqual(promotion.inputPerMTok, 0.01)
+        XCTAssertEqual(promotion.cachedInputPerMTok, 0.001)
+        XCTAssertEqual(promotion.outputPerMTok, 0.04)
+        let list = solar.effective(at: utc("2026-12-16T00:00:00Z"))
+        XCTAssertEqual(list.inputPerMTok, 0.10)
+        XCTAssertEqual(list.cachedInputPerMTok, 0.01)
+        XCTAssertEqual(list.outputPerMTok, 0.40)
+    }
+
     func testMAICode2FlashRateChangesOnThePublishedDate() throws {
         let snapshot = RunwayPriceTable.makeForTesting().snapshot()
         let price = try XCTUnwrap(snapshot.resolvedPrice(forModel: "mai-code-2-flash")?.price)
