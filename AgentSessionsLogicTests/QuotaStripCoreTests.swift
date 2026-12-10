@@ -215,11 +215,23 @@ final class QuotaStripCoreTests: XCTestCase {
     // MARK: Polling signal
 
     func testPollingSignalCombinesSurfaces() {
-        XCTAssertEqual(QuotaMeterPollingSignal.combine([]), QuotaMeterPollingSignal(visible: false, pinned: false))
-        // An unpinned floating meter keeps polling while another app is in front, like a pinned one.
-        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window]), QuotaMeterPollingSignal(visible: true, pinned: true))
-        XCTAssertEqual(QuotaMeterPollingSignal.combine([.strip]), QuotaMeterPollingSignal(visible: true, pinned: true))
-        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window, .strip]), QuotaMeterPollingSignal(visible: true, pinned: true))
+        let active = QuotaMeterPollingSignal(isOpen: true, hasPollingDemand: true)
+        XCTAssertEqual(QuotaMeterPollingSignal.combine([]), QuotaMeterPollingSignal(isOpen: false, hasPollingDemand: false))
+        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window(isVisible: true)]), active)
+        XCTAssertEqual(QuotaMeterPollingSignal.combine([.strip]), active)
+        XCTAssertEqual(QuotaMeterPollingSignal.combine([.window(isVisible: true), .strip]), active)
+    }
+
+    func testHiddenFloatingMeterKeepsOpenStateWithoutPolling() {
+        let hiddenWindow = QuotaMeterPollingSignal.Surface.window(isVisible: false)
+        XCTAssertEqual(
+            QuotaMeterPollingSignal.combine([hiddenWindow]),
+            QuotaMeterPollingSignal(isOpen: true, hasPollingDemand: false)
+        )
+        XCTAssertEqual(
+            QuotaMeterPollingSignal.combine([hiddenWindow, .strip]),
+            QuotaMeterPollingSignal(isOpen: true, hasPollingDemand: true)
+        )
     }
 
     // MARK: Lid reopen

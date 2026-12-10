@@ -46,11 +46,8 @@ actor ClaudeTmuxUsageFallbackAdapter {
         availabilityHandler = nil
     }
 
-    func setVisibility(menuVisible: Bool, stripVisible: Bool, appIsActive: Bool) {
-        let svc = service
-        Task.detached {
-            await svc?.setVisibility(menuVisible: menuVisible, stripVisible: stripVisible, appIsActive: appIsActive)
-        }
+    func setVisibility(menuVisible: Bool, stripVisible: Bool, appIsActive: Bool) async {
+        await service?.setVisibility(menuVisible: menuVisible, stripVisible: stripVisible, appIsActive: appIsActive)
     }
 
     func refreshNow() {

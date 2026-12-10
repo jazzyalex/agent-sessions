@@ -924,12 +924,12 @@ private final class AgentCockpitHUDDerivedStateModel: ObservableObject {
 enum QuotaMeterSurface {
     case window
     /// Content only: no toolbar, window chrome or right-click controls; always dark;
-    /// counts as pinned for usage polling because the strip stays on screen.
+    /// keeps polling while the strip is presented, including when the notch is collapsed.
     case strip
 }
 
-/// The single owner of the usage models' cockpit signal and `Cockpit.hudOpen`. Every Quota
-/// Meter surface on screen registers under its own ID, so a rebuild, a handoff or a second
+/// The single owner of the usage models' cockpit signal and `Cockpit.hudOpen`. Each open Quota
+/// Meter surface registers under its own ID, so a rebuild, a handoff or a second
 /// surface can never clear or overwrite another surface's signal. Applies on the next
 /// run-loop turn, so a handoff (old surface out, new surface in) does not flash "hidden".
 @MainActor
@@ -955,9 +955,11 @@ enum QuotaMeterPollingRegistry {
         let signal = QuotaMeterPollingSignal.combine(Array(surfaces.values))
         guard signal != applied else { return }
         applied = signal
-        UserDefaults.standard.set(signal.visible, forKey: PreferencesKey.Cockpit.hudOpen)
-        CodexUsageModel.shared.setCockpitVisible(signal.visible, pinned: signal.pinned)
-        ClaudeUsageModel.shared.setCockpitVisible(signal.visible, pinned: signal.pinned)
+        UserDefaults.standard.set(signal.isOpen, forKey: PreferencesKey.Cockpit.hudOpen)
+        // Use the providers' existing background cadence for a readable meter, even unpinned.
+        let demand = signal.hasPollingDemand
+        CodexUsageModel.shared.setCockpitVisible(demand, pinned: demand)
+        ClaudeUsageModel.shared.setCockpitVisible(demand, pinned: demand)
     }
 }
 
@@ -1122,10 +1124,6 @@ struct AgentCockpitHUDView: View {
         )
     }
 
-    private var pollingSurface: QuotaMeterPollingSignal.Surface {
-        surface == .strip ? .strip : .window
-    }
-
     var body: some View {
         let appAppearance = AppAppearance(rawValue: appAppearanceRaw) ?? .system
         Group {
@@ -1145,12 +1143,16 @@ struct AgentCockpitHUDView: View {
             activeCodex.setCockpitWindowVisible(true, consumerID: activeConsumerID)
             CodexUsageModel.shared.setAppActive(NSApp.isActive)
             ClaudeUsageModel.shared.setAppActive(NSApp.isActive)
-            QuotaMeterPollingRegistry.set(activeConsumerID, pollingSurface)
+            if surface == .strip {
+                QuotaMeterPollingRegistry.set(activeConsumerID, .strip)
+            }
         }
         .onDisappear {
             activeCodex.setCockpitWindowVisible(false, consumerID: activeConsumerID)
             activeCodex.setCockpitConsumerVisible(false, consumerID: activeConsumerID)
-            QuotaMeterPollingRegistry.set(activeConsumerID, nil)
+            if surface == .strip {
+                QuotaMeterPollingRegistry.set(activeConsumerID, nil)
+            }
             cancelCompactToolbarRevealTask()
             cancelCompactToolbarHideTask()
         }
