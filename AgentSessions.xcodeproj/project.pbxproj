@@ -189,6 +189,7 @@
 		3EA129FAD64FA2DB670BA261 /* TranscriptSyntax.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA29B686F20FD19C49442EEB /* TranscriptSyntax.swift */; };
 		3F27E678043DB2F53FEB538B /* DroidSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B1C6B3A05A32EF8AD67BBE9 /* DroidSettings.swift */; };
 		3F4096F826077A3BA795FAE0 /* AntigravityQuota.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1A6AABEDF7FA0CB6DBDC1F /* AntigravityQuota.swift */; };
+		E71B4C20A98F4D3E8120C901 /* OpenCodeGoQuota.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71B4C20A98F4D3E8120C902 /* OpenCodeGoQuota.swift */; };
 		3FA0599B512AD9F633C4D90F /* KimiCLIEnvironmentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 479D76D34879C41991540E02 /* KimiCLIEnvironmentTests.swift */; };
 		3FB2520FFB226F49B6C6A1FD /* RealSessionReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2AE74DEA00094A991294E13 /* RealSessionReplayTests.swift */; };
 		3FE4695971F157E68252745B /* DeepSeekHarnessSessionParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB87C0865B5424AFB90A51DF /* DeepSeekHarnessSessionParserTests.swift */; };
@@ -586,6 +587,7 @@
 		BF530B0CDFF74BBB0527813C /* ClaudeWorkflowSubagentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED9B9885C7279A88B62FA973 /* ClaudeWorkflowSubagentTests.swift */; };
 		BF7200C9605B4304E115A18B /* CopilotSessionParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADE6E4EC02F20236FB460314 /* CopilotSessionParser.swift */; };
 		C004C97565D9305BAE2C7CE6 /* OpenCodeHUDGroupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A349BAEC819ABA2212ED39FE /* OpenCodeHUDGroupTests.swift */; };
+		E71B4C20A98F4D3E8120C903 /* OpenCodeGoQuotaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71B4C20A98F4D3E8120C904 /* OpenCodeGoQuotaTests.swift */; };
 		C04E3F5262A3A373AE8AFF10 /* CrashReportingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7474A9AC95B3E3F43FEDC572 /* CrashReportingService.swift */; };
 		C0D3E5A1700A000000000001 /* CodexStatusService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0D3E5A1700F000000000001 /* CodexStatusService.swift */; };
 		C0DA70FF08934B0990583766 /* TimeOfDayHeatmapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E56D60F0F594AF48A652427 /* TimeOfDayHeatmapView.swift */; };
@@ -1264,6 +1266,7 @@
 		A27D0637DFF720558181BE5D /* ClaudeProbeConfig.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ClaudeProbeConfig.swift; sourceTree = "<group>"; };
 		A3167C6F5C43A594DD6BE934 /* AppDateFormatting.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/Utilities/AppDateFormatting.swift; sourceTree = SOURCE_ROOT; };
 		A349BAEC819ABA2212ED39FE /* OpenCodeHUDGroupTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessionsTests/OpenCodeHUDGroupTests.swift; sourceTree = SOURCE_ROOT; };
+		E71B4C20A98F4D3E8120C904 /* OpenCodeGoQuotaTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessionsTests/OpenCodeGoQuotaTests.swift; sourceTree = SOURCE_ROOT; };
 		A35C4B3819D890B69E867FFB /* ClaudeUsageSourceManager.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/ClaudeStatus/ClaudeOAuth/ClaudeUsageSourceManager.swift; sourceTree = SOURCE_ROOT; };
 		A38A37708B112EA657123080 /* SearchQueryTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessionsTests/SearchQueryTests.swift; sourceTree = SOURCE_ROOT; };
 		A3AC84E87956640D1542A2DF /* PreferencesView+Grok.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = "AgentSessions/Views/Preferences/PreferencesView+Grok.swift"; sourceTree = SOURCE_ROOT; };
@@ -1305,6 +1308,7 @@
 		ACB92E25B7671629D92D32CB /* CursorResumeTypes.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/CursorResume/CursorResumeTypes.swift; sourceTree = SOURCE_ROOT; };
 		ACFE880E8C4F8CEFBE7FD3B6 /* OpenCodeBackendDetector.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/OpenCode/OpenCodeBackendDetector.swift; sourceTree = SOURCE_ROOT; };
 		AD1A6AABEDF7FA0CB6DBDC1F /* AntigravityQuota.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/QuotaStrip/AntigravityQuota.swift; sourceTree = SOURCE_ROOT; };
+		E71B4C20A98F4D3E8120C902 /* OpenCodeGoQuota.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/QuotaStrip/OpenCodeGoQuota.swift; sourceTree = SOURCE_ROOT; };
 		ADAFE9DA5E86250005634F7A /* DroidTranscriptView.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/Views/DroidTranscriptView.swift; sourceTree = SOURCE_ROOT; };
 		ADE6E4EC02F20236FB460314 /* CopilotSessionParser.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/Services/CopilotSessionParser.swift; sourceTree = SOURCE_ROOT; };
 		ADF0F4DB78248DDA0D71DC3A /* DeepSeekHarnessHistoricalNormalizer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AgentSessions/DeepSeekHarness/DeepSeekHarnessHistoricalNormalizer.swift; sourceTree = SOURCE_ROOT; };
@@ -2192,6 +2196,7 @@
 				F2B47525FB12211A67474748 /* NotchGlyph.swift */,
 				8C3648B093C42F26019342B4 /* QuotaMeterNotchIntro.swift */,
 				AD1A6AABEDF7FA0CB6DBDC1F /* AntigravityQuota.swift */,
+				E71B4C20A98F4D3E8120C902 /* OpenCodeGoQuota.swift */,
 				CE811E64EC7D73E9D7EE7769 /* AntigravityQuotaRunway.swift */,
 			);
 			name = QuotaStrip;
@@ -2526,6 +2531,7 @@
 				517E5DD20185E1E190A5CA0D /* OpenCodeV2StoreTests.swift */,
 				BEAAA4060766244ECF2CA55C /* OpenClawSqliteStoreTests.swift */,
 				A349BAEC819ABA2212ED39FE /* OpenCodeHUDGroupTests.swift */,
+				E71B4C20A98F4D3E8120C904 /* OpenCodeGoQuotaTests.swift */,
 				9D3261E050EA240E869D2539 /* OpenCodePresenceIntegrationTests.swift */,
 				E6CD520C350E4BEA57C4EB48 /* OpenCodeRecentUsageTests.swift */,
 				CCDE64683EC40030D3138532 /* OpenCodeSessionRateTests.swift */,
@@ -3779,6 +3785,7 @@
 				A9A61A1FF9ED19326B489004 /* EconomicsAnalytics.swift in Sources */,
 				B09D410446BA1B89C7FE06C7 /* EconomicsAnalyticsView.swift in Sources */,
 				3F4096F826077A3BA795FAE0 /* AntigravityQuota.swift in Sources */,
+				E71B4C20A98F4D3E8120C901 /* OpenCodeGoQuota.swift in Sources */,
 				E0B0A3CEA4EA31D8EBAC0E60 /* AntigravityRecentUsageReader.swift in Sources */,
 				4D4716BFF4F802F89328A83D /* AntigravityObservedPace.swift in Sources */,
 				414022844C8DEFEC0EA689C6 /* AntigravityQuotaRunway.swift in Sources */,
@@ -3994,6 +4001,7 @@
 				98F6F0F1F991EE173F342A40 /* OpenCodeV2StoreTests.swift in Sources */,
 				12EEFC9A05CC7366E65F0A9B /* OpenClawSqliteStoreTests.swift in Sources */,
 				C004C97565D9305BAE2C7CE6 /* OpenCodeHUDGroupTests.swift in Sources */,
+				E71B4C20A98F4D3E8120C903 /* OpenCodeGoQuotaTests.swift in Sources */,
 				7BF5EC90523BD738E3CBE216 /* OpenCodePresenceIntegrationTests.swift in Sources */,
 				A351A2CD1BCA4F7F41F4AFEE /* OpenCodeRecentUsageTests.swift in Sources */,
 				160CAF8CD7CF4D55E6671F9D /* OpenCodeSessionRateTests.swift in Sources */,

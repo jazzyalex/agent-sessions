@@ -41,6 +41,7 @@ struct PreferencesView: View {
     // Claude tracking master toggle
     @AppStorage(PreferencesKey.claudeUsageEnabled) var claudeUsageEnabled: Bool = false
     @AppStorage(PreferencesKey.antigravityUsageEnabled) var antigravityUsageEnabled = false
+    @AppStorage(PreferencesKey.openCodeGoUsageEnabled) var openCodeGoUsageEnabled = false
     // Claude Probe cleanup prefs
     @AppStorage(PreferencesKey.claudeProbeCleanupMode) var claudeProbeCleanupMode: String = "none" // none | auto
     // Debug: show probe sessions in lists
@@ -863,6 +864,7 @@ struct PreferencesView: View {
         quotaMeterRunwayVisibilityRaw = QuotaMeterRunwayVisibility.automatic.rawValue
         quotaMeterHiddenProvidersRaw = QuotaMeterProviderVisibility.defaultRawValue
         antigravityUsageEnabled = false
+        openCodeGoUsageEnabled = false
         quotaMeterOnTrackGlyphRaw = QuotaMeterOnTrackGlyph.smile.rawValue
 
         // Reset usage strip preferences

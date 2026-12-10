@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+- **OpenCode Go quota in Quota Meter.** See your 5-hour, weekly, and monthly OpenCode Go balances and reset times next to your other agents. Turn on **Enable OpenCode Go tracking** in **Settings → Usage Tracking**. It reads the API key OpenCode already stores and, only while the section is visible, sends it to opencode.ai to fetch your usage.
+
 ### Fixes
 
 - **The floating Quota Meter keeps updating while you work in other apps.** It refreshes quota even when unpinned and pauses its background polling when you minimize, hide, or close it.

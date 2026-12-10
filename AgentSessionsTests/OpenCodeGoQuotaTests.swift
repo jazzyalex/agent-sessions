@@ -1,0 +1,432 @@
+import XCTest
+@testable import AgentSessions
+
+final class OpenCodeGoQuotaTests: XCTestCase {
+    func testDecodesValidUsageSnapshotWithFractionalAndWholeDates() throws {
+        let json = """
+        {
+          "usage": {
+            "rolling": { "status": "ok", "percent": 0, "resetsAt": "2026-12-07T05:50:11.119Z" },
+            "weekly": { "status": "ok", "percent": 35, "resetsAt": "2026-12-14T00:00:00.000Z" },
+            "monthly": { "status": "ok", "percent": 19, "resetsAt": "2026-12-23T17:45:06Z" }
+          }
+        }
+        """.data(using: .utf8)!
+        let now = Date(timeIntervalSince1970: 1_796_604_000)
+
+        let snapshot = try OpenCodeGoQuotaSnapshot.decode(json, observedAt: now)
+        XCTAssertEqual(snapshot.rolling?.usedPercent, 0)
+        XCTAssertEqual(snapshot.rolling?.remainingPercent, 100)
+        XCTAssertEqual(snapshot.rolling?.showsReset, false)
+        XCTAssertEqual(snapshot.weekly?.usedPercent, 35)
+        XCTAssertEqual(snapshot.weekly?.remainingPercent, 65)
+        XCTAssertEqual(snapshot.weekly?.showsReset, true)
+        XCTAssertEqual(snapshot.monthly?.usedPercent, 19)
+        XCTAssertEqual(snapshot.monthly?.remainingPercent, 81)
+        XCTAssertNotNil(snapshot.monthly?.resetAt)
+    }
+
+    func testActiveRollingWindowShowsReset() throws {
+        let json = """
+        {
+          "usage": {
+            "rolling": { "status": "rate-limited", "percent": 100, "resetsAt": "2026-12-07T15:00:00.000Z" }
+          }
+        }
+        """.data(using: .utf8)!
+        let now = ISO8601DateFormatter().date(from: "2026-12-07T12:00:00Z")!
+
+        let snapshot = try OpenCodeGoQuotaSnapshot.decode(json, observedAt: now)
+        XCTAssertEqual(snapshot.rolling?.isExhausted, true)
+        XCTAssertEqual(snapshot.rolling?.showsReset, true)
+        XCTAssertNotNil(snapshot.rolling?.futureReset(at: now))
+        XCTAssertEqual(snapshot.rolling?.compactPercentLabel(showUsed: false), "0%")
+        XCTAssertEqual(snapshot.rolling?.compactPercentLabel(showUsed: true), "100%")
+    }
+
+    func testRejectsOutOfRangePercent() {
+        let json = """
+        { "usage": { "rolling": { "status": "ok", "percent": 105, "resetsAt": null } } }
+        """.data(using: .utf8)!
+        XCTAssertThrowsError(try OpenCodeGoQuotaSnapshot.decode(json, observedAt: Date()))
+    }
+
+    // MARK: - Credential resolution (synthetic keys only)
+
+    private func makeHome() throws -> URL {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("oc-auth-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        return home
+    }
+
+    private func writeAuth(_ json: String, at relativePath: String, in home: URL) throws {
+        let url = home.appendingPathComponent(relativePath)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try json.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    func testAuthResolverReadsOpenCodeGoKeyFromAuthJson() throws {
+        let home = try makeHome()
+        try writeAuth(#"{"opencode-go":{"type":"api","key":"sk-synthetic-go-file"}}"#,
+                      at: ".local/share/opencode/auth.json", in: home)
+
+        let credential = OpenCodeGoAuthResolver.resolveCredential(environment: [:], homeDirectory: home)
+        XCTAssertEqual(credential?.token, "sk-synthetic-go-file")
+        XCTAssertEqual(credential?.isGoSpecific, true)
+    }
+
+    func testGoEnvironmentKeyWinsOverEverything() throws {
+        let home = try makeHome()
+        try writeAuth(#"{"opencode-go":{"type":"api","key":"sk-synthetic-go-file"}}"#,
+                      at: ".local/share/opencode/auth.json", in: home)
+        let env = ["OPENCODE_GO_API_KEY": "sk-synthetic-go-env", "OPENCODE_API_KEY": "sk-synthetic-generic-env"]
+
+        let credential = OpenCodeGoAuthResolver.resolveCredential(environment: env, homeDirectory: home)
+        XCTAssertEqual(credential?.token, "sk-synthetic-go-env")
+        XCTAssertEqual(credential?.source, .environment("OPENCODE_GO_API_KEY"))
+    }
+
+    func testStoredGoKeyWinsOverGenericEnvironmentKey() throws {
+        let home = try makeHome()
+        try writeAuth(#"{"opencode-go":{"type":"api","key":"sk-synthetic-go-file"}}"#,
+                      at: ".config/opencode/auth.json", in: home)
+        let env = ["OPENCODE_API_KEY": "sk-synthetic-generic-env"]
+
+        let credential = OpenCodeGoAuthResolver.resolveCredential(environment: env, homeDirectory: home)
+        XCTAssertEqual(credential?.token, "sk-synthetic-go-file")
+        XCTAssertEqual(credential?.isGoSpecific, true)
+    }
+
+    func testLaterGoEntryWinsOverEarlierGenericEntryAcrossFiles() throws {
+        let home = try makeHome()
+        // Data home is read before config home and ~/.opencode.
+        try writeAuth(#"{"opencode":{"type":"api","key":"sk-synthetic-generic-data"}}"#,
+                      at: ".local/share/opencode/auth.json", in: home)
+        try writeAuth(#"{"opencode-go":{"type":"api","key":"sk-synthetic-go-legacy"}}"#,
+                      at: ".opencode/auth.json", in: home)
+
+        let credential = OpenCodeGoAuthResolver.resolveCredential(environment: [:], homeDirectory: home)
+        XCTAssertEqual(credential?.token, "sk-synthetic-go-legacy")
+        XCTAssertEqual(credential?.source,
+                       .authFile(home.appendingPathComponent(".opencode/auth.json"), providerKey: "opencode-go"))
+    }
+
+    func testGenericEnvironmentKeyWinsOverGenericStoredKey() throws {
+        let home = try makeHome()
+        try writeAuth(#"{"opencode":{"type":"api","key":"sk-synthetic-generic-file"}}"#,
+                      at: ".local/share/opencode/auth.json", in: home)
+
+        let credential = OpenCodeGoAuthResolver.resolveCredential(
+            environment: ["OPENCODE_API_KEY": "sk-synthetic-generic-env"], homeDirectory: home)
+        XCTAssertEqual(credential?.token, "sk-synthetic-generic-env")
+        XCTAssertEqual(credential?.isGoSpecific, false)
+
+        let fileOnly = OpenCodeGoAuthResolver.resolveCredential(environment: [:], homeDirectory: home)
+        XCTAssertEqual(fileOnly?.token, "sk-synthetic-generic-file")
+    }
+
+    func testUnsupportedCredentialTypesAreIgnored() throws {
+        let home = try makeHome()
+        try writeAuth(#"""
+        {
+          "opencode-go": {"type":"oauth","access":"synthetic-access","refresh":"synthetic-refresh","expires":1},
+          "opencode": {"type":"api","key":"sk-synthetic-generic-file"}
+        }
+        """#, at: ".local/share/opencode/auth.json", in: home)
+        try writeAuth(#"""
+        {
+          "opencode-go": "sk-synthetic-bare-string",
+          "opencode": {"key":"sk-synthetic-untyped"}
+        }
+        """#, at: ".config/opencode/auth.json", in: home)
+        try writeAuth(#"{"opencode-go":{"type":"wellknown","key":"k","token":"synthetic-wellknown"}}"#,
+                      at: ".opencode/auth.json", in: home)
+
+        let credential = OpenCodeGoAuthResolver.resolveCredential(environment: [:], homeDirectory: home)
+        XCTAssertEqual(credential?.token, "sk-synthetic-generic-file")
+        XCTAssertEqual(credential?.isGoSpecific, false)
+    }
+
+    func testNoSupportedCredentialResolvesNil() throws {
+        let home = try makeHome()
+        try writeAuth(#"{"opencode-go":{"type":"oauth","access":"synthetic-access"},"opencode":{"type":"api","key":"  "}}"#,
+                      at: ".local/share/opencode/auth.json", in: home)
+        XCTAssertNil(OpenCodeGoAuthResolver.resolveCredential(environment: ["OPENCODE_API_KEY": " "], homeDirectory: home))
+    }
+
+    func testFingerprintIdentifiesCredentialWithoutEmbeddingIt() {
+        let a = OpenCodeGoCredential(token: "sk-synthetic-a", source: .environment("OPENCODE_API_KEY"), isGoSpecific: false)
+        let b = OpenCodeGoCredential(token: "sk-synthetic-b", source: .environment("OPENCODE_API_KEY"), isGoSpecific: false)
+        XCTAssertNotEqual(a.fingerprint, b.fingerprint)
+        XCTAssertFalse(a.fingerprint.contains("sk-synthetic-a"))
+    }
+
+    @MainActor
+    func testStateRetainsRecentSnapshotOnTransientFailureAndClearsOnAuthFailure() {
+        let observed = Date()
+        let snapshot = OpenCodeGoQuotaSnapshot(
+            observedAt: observed,
+            rolling: .init(window: .rolling, status: "ok", usedPercent: 10, resetAt: observed.addingTimeInterval(3600)),
+            weekly: .init(window: .weekly, status: "ok", usedPercent: 25, resetAt: observed.addingTimeInterval(86400)),
+            monthly: .init(window: .monthly, status: "ok", usedPercent: 40, resetAt: observed.addingTimeInterval(864000))
+        )
+        let ready = OpenCodeGoQuotaStore.State.ready(snapshot)
+
+        let retrying = ready.afterFailure(.timedOut, at: observed.addingTimeInterval(60))
+        XCTAssertEqual(retrying, .retrying(snapshot, .timedOut))
+        XCTAssertEqual(retrying.visibleSnapshot(at: observed.addingTimeInterval(120)), snapshot)
+        XCTAssertNil(retrying.visibleSnapshot(at: observed.addingTimeInterval(301)))
+
+        let unauthorized = ready.afterFailure(.unauthorized, at: observed.addingTimeInterval(60))
+        XCTAssertEqual(unauthorized, .unavailable(.unauthorized))
+        XCTAssertNil(unauthorized.visibleSnapshot(at: observed.addingTimeInterval(60)))
+    }
+
+    // MARK: - Store: credential binding and request fencing (synthetic responses only)
+
+    private static func snapshot(rolling: Int, weekly: Int = 20, monthly: Int = 30) -> OpenCodeGoQuotaSnapshot {
+        let observed = Date()
+        return OpenCodeGoQuotaSnapshot(
+            observedAt: observed,
+            rolling: .init(window: .rolling, status: "ok", usedPercent: rolling, resetAt: observed.addingTimeInterval(3600)),
+            weekly: .init(window: .weekly, status: "ok", usedPercent: weekly, resetAt: observed.addingTimeInterval(86_400)),
+            monthly: .init(window: .monthly, status: "ok", usedPercent: monthly, resetAt: observed.addingTimeInterval(864_000))
+        )
+    }
+
+    private static func credential(_ token: String) -> OpenCodeGoCredential {
+        OpenCodeGoCredential(token: token, source: .environment("OPENCODE_GO_API_KEY"), isGoSpecific: true)
+    }
+
+    @MainActor
+    private final class Harness {
+        typealias Response = Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError>
+        struct Call {
+            let token: String
+            let continuation: CheckedContinuation<Response, Never>
+        }
+
+        var credential: OpenCodeGoCredential?
+        var calls: [Call] = []
+        var cancelledTokens: [String] = []
+        lazy var store = OpenCodeGoQuotaStore(
+            resolveCredential: { [unowned self] in self.credential },
+            fetch: { [unowned self] token in await self.fetch(token) }
+        )
+
+        init(credential: OpenCodeGoCredential?) {
+            self.credential = credential
+        }
+
+        func fetch(_ token: String) async -> Response {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    calls.append(Call(token: token, continuation: continuation))
+                }
+            } onCancel: {
+                Task { @MainActor in self.cancelledTokens.append(token) }
+            }
+        }
+
+        func waitForCalls(_ count: Int, file: StaticString = #filePath, line: UInt = #line) async {
+            for _ in 0..<1_000 where calls.count < count {
+                await Task.yield()
+            }
+            XCTAssertEqual(calls.count, count, "expected \(count) fetches", file: file, line: line)
+        }
+
+        func settle() async {
+            for _ in 0..<50 { await Task.yield() }
+        }
+    }
+
+    @MainActor
+    func testChangedCredentialClearsCachedSnapshotWhenTrackingResumes() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        let snapshotA = Self.snapshot(rolling: 10)
+
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(1)
+        XCTAssertEqual(harness.calls[0].token, "sk-synthetic-account-a")
+        harness.calls[0].continuation.resume(returning: .success(snapshotA))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .ready(snapshotA))
+
+        harness.store.setDemand(surface, enabled: false)
+        harness.credential = Self.credential("sk-synthetic-account-b")
+        harness.store.setDemand(surface, enabled: true)
+
+        XCTAssertEqual(harness.store.state, .loading)
+        XCTAssertNil(harness.store.state.visibleSnapshot(at: Date()))
+        await harness.waitForCalls(2)
+        XCTAssertEqual(harness.calls[1].token, "sk-synthetic-account-b")
+        harness.calls[1].continuation.resume(returning: .success(Self.snapshot(rolling: 70)))
+        await harness.settle()
+    }
+
+    @MainActor
+    func testSameCredentialReusesFreshSnapshotWhenTrackingResumes() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        let snapshotA = Self.snapshot(rolling: 10)
+
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(1)
+        harness.calls[0].continuation.resume(returning: .success(snapshotA))
+        await harness.settle()
+
+        harness.store.setDemand(surface, enabled: false)
+        harness.store.setDemand(surface, enabled: true)
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .ready(snapshotA))
+        XCTAssertEqual(harness.calls.count, 1)
+        harness.store.setDemand(surface, enabled: false)
+    }
+
+    @MainActor
+    func testRemovedCredentialClearsCachedSnapshot() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(1)
+        harness.calls[0].continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+
+        harness.store.setDemand(surface, enabled: false)
+        harness.credential = nil
+        harness.store.setDemand(surface, enabled: true)
+
+        XCTAssertEqual(harness.store.state, .unavailable(.missingKey))
+        await harness.settle()
+        XCTAssertEqual(harness.calls.count, 1)
+        harness.store.setDemand(surface, enabled: false)
+    }
+
+    @MainActor
+    func testRemovingLastDemandCancelsInFlightRequestAndDropsItsResponse() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let first = UUID()
+        let second = UUID()
+
+        harness.store.setDemand(first, enabled: true)
+        harness.store.setDemand(second, enabled: true)
+        await harness.waitForCalls(1)
+
+        harness.store.setDemand(first, enabled: false)
+        XCTAssertTrue(harness.store.isRequestInFlight, "another surface still wants the quota")
+
+        harness.store.setDemand(second, enabled: false)
+        XCTAssertFalse(harness.store.isRequestInFlight)
+        XCTAssertFalse(harness.store.refreshing)
+        await harness.settle()
+        XCTAssertEqual(harness.cancelledTokens, ["sk-synthetic-account-a"])
+
+        harness.credential = Self.credential("sk-synthetic-account-b")
+        harness.store.setDemand(first, enabled: true)
+        await harness.waitForCalls(2)
+
+        // The cancelled request answers late with the previous account's balance.
+        harness.calls[0].continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .loading)
+        XCTAssertTrue(harness.store.isRequestInFlight, "a stale response must not end the current request")
+
+        let snapshotB = Self.snapshot(rolling: 80)
+        harness.calls[1].continuation.resume(returning: .success(snapshotB))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .ready(snapshotB))
+        harness.store.setDemand(first, enabled: false)
+    }
+
+    @MainActor
+    func testCredentialChangeDuringRequestCancelsItAndStartsANewOne() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(1)
+
+        harness.credential = Self.credential("sk-synthetic-account-b")
+        harness.store.pollTick()
+        await harness.waitForCalls(2)
+        XCTAssertEqual(harness.calls[1].token, "sk-synthetic-account-b")
+        await harness.settle()
+        XCTAssertEqual(harness.cancelledTokens, ["sk-synthetic-account-a"])
+
+        harness.calls[0].continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .loading)
+
+        harness.calls[1].continuation.resume(returning: .failure(.timedOut))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .unavailable(.timedOut))
+        harness.store.setDemand(surface, enabled: false)
+    }
+
+    @MainActor
+    func testTransientFailureAfterCredentialChangeDoesNotShowPreviousBalance() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(1)
+        harness.calls[0].continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+
+        harness.credential = Self.credential("sk-synthetic-account-b")
+        harness.store.pollTick()
+        XCTAssertEqual(harness.store.state, .loading)
+        await harness.waitForCalls(2)
+        harness.calls[1].continuation.resume(returning: .failure(.transientRequestFailed))
+        await harness.settle()
+
+        XCTAssertEqual(harness.store.state, .unavailable(.transientRequestFailed))
+        harness.store.setDemand(surface, enabled: false)
+    }
+
+    @MainActor
+    func testTransientFailureKeepsSnapshotForSameCredential() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        let snapshotA = Self.snapshot(rolling: 10)
+
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(1)
+        harness.calls[0].continuation.resume(returning: .success(snapshotA))
+        await harness.settle()
+
+        harness.store.refresh()
+        await harness.waitForCalls(2)
+        harness.calls[1].continuation.resume(returning: .failure(.timedOut))
+        await harness.settle()
+
+        XCTAssertEqual(harness.store.state, .retrying(snapshotA, .timedOut))
+        harness.store.setDemand(surface, enabled: false)
+    }
+
+    @MainActor
+    func testResetClearsSnapshotAndCredentialBinding() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(1)
+        harness.calls[0].continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+
+        harness.store.setDemand(surface, enabled: false)
+        harness.store.reset()
+        XCTAssertEqual(harness.store.state, .loading)
+        XCTAssertNil(harness.store.boundFingerprint)
+
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(2)
+        harness.calls[1].continuation.resume(returning: .success(Self.snapshot(rolling: 15)))
+        await harness.settle()
+        harness.store.setDemand(surface, enabled: false)
+    }
+}
