@@ -146,6 +146,7 @@ The price is an API-equivalent estimate, not your subscription bill.
 - Agent session folders are read rather than rewritten.
 - Explicit actions can open resume commands or manage saved copies.
 - Optional network access checks for signed Sparkle updates and fetches a public model-price list. Both requests exclude transcript data.
+- OpenCode Go quota tracking is off by default. When you turn it on, Quota Meter polls `opencode.ai` with your stored OpenCode API key while its OpenCode Go section is visible. Only the usage request is sent; no transcript data.
 
 Read the [privacy policy](docs/PRIVACY.md) and [security notes](docs/security.md).
 

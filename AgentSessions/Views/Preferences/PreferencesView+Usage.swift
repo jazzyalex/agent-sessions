@@ -156,6 +156,11 @@ extension PreferencesView {
                 toggleRow("Enable OpenCode Go tracking", isOn: $openCodeGoUsageEnabled,
                           help: "Read 5-hour, weekly, and monthly OpenCode Go usage from opencode.ai with your OpenCode API key while its section is visible.")
                     .disabled(!openCodeAgentEnabled)
+                    .onChange(of: openCodeGoUsageEnabled) { _, enabled in
+                        // Drop the cached balance so re-enabling never shows a reading
+                        // taken with a previous key.
+                        if !enabled { OpenCodeGoQuotaStore.shared.reset() }
+                    }
             }
 
             // Where usage is shown (shared)
