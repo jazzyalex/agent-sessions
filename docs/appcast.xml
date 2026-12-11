@@ -3,8 +3,8 @@
     <channel>
         <title>AgentSessions</title>
         <item>
-            <title>8.0</title>
-            <pubDate>Thu, 03 Dec 2026 20:28:17 -0800</pubDate>
+            <title>8.0.1</title>
+            <pubDate>Fri, 11 Dec 2026 12:28:46 -0800</pubDate>
             <description><![CDATA[
 <style>
 .rn { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; font-size: 13px; line-height: 1.55; color: #1d1d1f; -webkit-font-smoothing: antialiased; padding: 2px; }
@@ -27,32 +27,35 @@
 }
 </style>
 <div class="rn">
-<h2>What&#x27;s New in 8.0</h2>
+<h2>What&#x27;s New in 8.0.1</h2>
 <h3 class="hl">Highlights</h3>
 <ul class="highlights">
-<li><strong>Antigravity Desktop and CLI, together in Agent Sessions.</strong> Find a Desktop conversation you worked on yesterday, then see which CLI session is using your plan right now.</li>
-</ul>
-<h3>Features</h3>
-<ul>
-<li><strong>Desktop and CLI history in one list.</strong> Browse and search both surfaces alongside Codex, Claude Code, and your other agents.</li>
-<li><strong>Projects, titles, and child sessions.</strong> See saved project folders, generated conversation titles, and nested child sessions where Antigravity records them.</li>
-<li><strong>Pick up your work.</strong> Resume supported CLI conversations in your terminal. For Desktop conversations, open Antigravity or copy the conversation ID from the session menu.</li>
-<li><strong>Two pools at a glance.</strong> See 5-hour and weekly account balances and reset times for <strong>Gemini</strong> and <strong>Other</strong>. Claude and GPT models used inside Antigravity draw from Other.</li>
-<li><strong>Live Session Runway for CLI.</strong> See which session is using each pool, how fast it’s going, and how it compares with your other sessions. Switch between estimated quota burn, tokens per hour, and estimated API-equivalent dollars per hour.</li>
-<li><strong>Set up in one place.</strong> Turn on <strong>Enable Antigravity tracking</strong> in <strong>Settings → Usage Tracking</strong>. Session Runway reads local transcripts and works without CLI hooks.</li>
+<li><strong>Grok Build 2.x history is now available.</strong> Browse Grok Build sessions with their messages and tool activity. Older Cursor sessions still appear under Cursor.</li>
 </ul>
 <h3>Improvements</h3>
 <ul>
-<li><strong>Keep the last balance during a brief outage.</strong> Quota Meter labels its last Antigravity reading while retrying, for up to five minutes.</li>
-<li><strong>See pace when usage is available.</strong> Runway starts after one minute and uses up to five minutes of observation. Quota views use token pace when account quota is unavailable.</li>
+<li><strong>Updated cost estimates.</strong> Session Runway covers the observed Gemini 4 Hydrogen and Neon effort variants. OpenCode estimates use the published promotional rates for DeepSeek V4.1 Flash and Solar Mini 4 on the dates they apply.</li>
 </ul>
-<p class="more">Full release notes: <a href="https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0">https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0</a></p>
+<h3>Bug Fixes</h3>
+<ul>
+<li><strong>The floating Quota Meter keeps updating while you work in other apps.</strong> It refreshes even when unpinned and pauses background polling when minimized, hidden, or closed.</li>
+<li><strong>The notch fits quota rows that load after it opens.</strong> On macOS 26, the menu bar meter grows and shrinks with its contents.</li>
+<li><strong>OpenCode retains more assistant content.</strong> Transcripts and search include inline content when the same reply also stores parts separately.</li>
+</ul>
+<h3>Reminder: What You Got in 8.0</h3>
+<ul>
+<li><strong>Antigravity Desktop and CLI, together in Agent Sessions.</strong> Find a Desktop conversation you worked on yesterday, then see which CLI session is using your plan right now.</li>
+<li><strong>Desktop and CLI history in one list.</strong> Browse and search both surfaces alongside Codex, Claude Code, and your other agents.</li>
+<li><strong>Projects, titles, and child sessions.</strong> See saved project folders, generated conversation titles, and nested child sessions where Antigravity records them.</li>
+<li><strong>Pick up your work.</strong> Resume supported CLI conversations in your terminal. For Desktop conversations, open Antigravity or copy the conversation ID from the session menu.</li>
+</ul>
+<p class="more">Full release notes: <a href="https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0.1">https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0.1</a></p>
 </div>
             ]]></description>
-            <sparkle:version>95</sparkle:version>
-            <sparkle:shortVersionString>8.0</sparkle:shortVersionString>
+            <sparkle:version>96</sparkle:version>
+            <sparkle:shortVersionString>8.0.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/jazzyalex/agent-sessions/releases/download/v8.0/AgentSessions-8.0.dmg" length="35338031" type="application/octet-stream" sparkle:edSignature="Wc6HwewNAHzbpBB5GLwXBgt1RVqblcVDVHTIXWvtZPUUe0Th1PG60hRkBQglMZqV3Xj58QiEOol4g8o1DEgdDg=="/>
+            <enclosure url="https://github.com/jazzyalex/agent-sessions/releases/download/v8.0.1/AgentSessions-8.0.1.dmg" length="35250996" type="application/octet-stream" sparkle:edSignature="p2Q9xY89ihAI8q5hWp+Wd4HuNQtDMIyCh6gdrXZsO3hftAp/1O/6ZKc9lNL7SS2E/uQe3jWW70cukimz3CP1BQ=="/>
         </item>
     </channel>
 </rss>
