@@ -1,4 +1,4 @@
-name: macOS 26 notch QA for 8.0.1 (Intel fallback)
+name: macOS 26 notch QA for 8.0.1 (hosted test)
 on:
   push:
     branches: [qa/8.0.1-macos26-notch]
@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - name: Verify runtime and release source
         run: |
           set -euo pipefail
@@ -21,20 +21,21 @@ jobs:
           git diff --exit-code 501c336b6a61906fdda67d69dd3cfea3d26cd127 HEAD -- AgentSessions AgentSessions.xcodeproj
           sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
           python3 scripts/check_xcode_version.py
-      - name: Build the release candidate
-        run: |
-          set -euo pipefail
-          xcodebuild -project AgentSessions.xcodeproj -scheme AgentSessions \
-            -configuration Debug -destination 'platform=macOS' \
-            -derivedDataPath .deriveddata-localization CODE_SIGNING_ALLOWED=NO build \
-            > "$RUNNER_TEMP/notch-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/notch-build.log"; exit 1; }
-      - name: Capture the open notch before and after a delayed quota reply
+      - name: Render the live production controller in a hosted XCTest
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/notch-evidence"
           mkdir -p "$evidence"
-          cp .github/qa-notch/{notch.m,agy,run.sh} "$evidence/"
-          bash "$evidence/run.sh" "$PWD/.deriveddata-localization/Build/Products/Debug/AgentSessions.app" 2>&1 | tee "$evidence/run.log"
+          cp .github/qa-notch/{agy,prepare-fixture.sh} "$evidence/"
+          bash "$evidence/prepare-fixture.sh"
+          cat .github/qa-notch/NotchCapture.swift >> AgentSessionsTests/OpenCodeHUDGroupTests.swift
+          export TEST_RUNNER_AS_NOTCH_QA_DIR="$evidence"
+          xcodebuild -project AgentSessions.xcodeproj -scheme AgentSessions \
+            -configuration Debug -destination 'platform=macOS' \
+            -derivedDataPath .deriveddata-tests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
+            -only-testing:AgentSessionsTests/OpenCodeHUDGroupTests/testNativeNotchRendersLateQuotaRows \
+            test > "$evidence/run.log" 2>&1 || { tail -110 "$evidence/run.log"; exit 1; }
+          grep -E 'Candidate .*macOS|panel=|TEST SUCCEEDED' "$evidence/run.log"
       - name: Upload notch images and dimensions
         if: always()
         uses: actions/upload-artifact@v7
