@@ -1,4 +1,4 @@
-name: macOS 26 notch QA for 8.0.1 (hosted test)
+name: macOS 26 notch QA for 8.0.1 (native view)
 on:
   push:
     branches: [qa/8.0.1-macos26-notch]
@@ -7,12 +7,12 @@ permissions:
 jobs:
   notch:
     runs-on: macos-26-intel
-    timeout-minutes: 18
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - name: Verify runtime and release source
         run: |
           set -euo pipefail
@@ -21,21 +21,22 @@ jobs:
           git diff --exit-code 501c336b6a61906fdda67d69dd3cfea3d26cd127 HEAD -- AgentSessions AgentSessions.xcodeproj
           sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
           python3 scripts/check_xcode_version.py
-      - name: Render the live production controller in a hosted XCTest
+      - name: Capture the release notch view in an on-screen AppKit panel
         run: |
           set -euo pipefail
           evidence="$RUNNER_TEMP/notch-evidence"
           mkdir -p "$evidence"
-          cp .github/qa-notch/{agy,prepare-fixture.sh} "$evidence/"
-          bash "$evidence/prepare-fixture.sh"
-          cat .github/qa-notch/NotchCapture.swift >> AgentSessionsTests/OpenCodeHUDGroupTests.swift
-          export TEST_RUNNER_AS_NOTCH_QA_DIR="$evidence"
-          xcodebuild -project AgentSessions.xcodeproj -scheme AgentSessions \
-            -configuration Debug -destination 'platform=macOS' \
-            -derivedDataPath .deriveddata-tests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO \
-            -only-testing:AgentSessionsTests/OpenCodeHUDGroupTests/testNativeNotchRendersLateQuotaRows \
-            test > "$evidence/run.log" 2>&1 || { tail -110 "$evidence/run.log"; exit 1; }
-          grep -E 'Candidate .*macOS|panel=|TEST SUCCEEDED' "$evidence/run.log"
+          awk '/^\/\/\/ Collapsed wings / {exit} {print}' AgentSessions/QuotaStrip/QuotaStripView.swift > "$evidence/ExpandedNotchView.swift"
+          grep -F '.onGeometryChange(for: CGSize.self)' "$evidence/ExpandedNotchView.swift"
+          xcrun swiftc -parse-as-library -o "$evidence/render-notch" \
+            "$evidence/ExpandedNotchView.swift" AgentSessions/QuotaStrip/{NotchShape,QuotaStripGeometry}.swift \
+            .github/qa-notch/NativeNotch.swift
+          sw_vers | tee "$evidence/run.log"
+          python3 - "$evidence" <<'PYCODE' 2>&1 | tee -a "$evidence/run.log"
+          import pathlib, subprocess, sys
+          output = pathlib.Path(sys.argv[1])
+          subprocess.run([str(output / "render-notch"), str(output)], check=True, timeout=25)
+          PYCODE
       - name: Upload notch images and dimensions
         if: always()
         uses: actions/upload-artifact@v7
