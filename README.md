@@ -11,7 +11,7 @@ Also search [Codex](https://jazzyalex.github.io/agent-sessions/guides/codex-loca
 Open source. Your session history stays on your Mac. No telemetry.
 
 <p align="center">
-  <a href="https://github.com/jazzyalex/agent-sessions/releases/download/v8.0/AgentSessions-8.0.dmg"><b>Download Agent Sessions 8.0</b></a>
+  <a href="https://github.com/jazzyalex/agent-sessions/releases/download/v8.0.1/AgentSessions-8.0.1.dmg"><b>Download Agent Sessions 8.0.1</b></a>
   ·
   <a href="https://jazzyalex.github.io/agent-sessions/?campaign=github&ref=readme-demo#antigravity-runway">Watch the Antigravity demo</a>
   ·
@@ -28,7 +28,7 @@ Requires macOS 14 or later.
 
 ## Install
 
-Open [AgentSessions-8.0.dmg](https://github.com/jazzyalex/agent-sessions/releases/download/v8.0/AgentSessions-8.0.dmg) and drag **Agent Sessions.app** into Applications, or install with Homebrew.
+Open [AgentSessions-8.0.1.dmg](https://github.com/jazzyalex/agent-sessions/releases/download/v8.0.1/AgentSessions-8.0.1.dmg) and drag **Agent Sessions.app** into Applications, or install with Homebrew.
 
 ```bash
 brew install --cask jazzyalex/agent-sessions/agent-sessions
@@ -55,9 +55,9 @@ Updates are signed, notarized, and delivered through Sparkle.
 
 ## What's new
 
+- [8.0.1](https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0.1) reads Grok Build 2.x history, fixes Quota Meter refresh and layout, and updates cost estimates.
 - [8.0](https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0) brings Antigravity Desktop and CLI together in Sessions. Browse conversations by project and see live estimated CLI burn in Quota Meter.
 - [7.0.2](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0.2) fixes the Desktop Quota Meter crash and verifies newer session formats across eight agents.
-- [7.0.1](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0.1) restores OpenCode 2.4.1 replies, ranks search results with excerpts, and lets you compare effort settings and open their transcripts in Economics.
 
 Browse [all release notes](https://github.com/jazzyalex/agent-sessions/releases) or read the [changelog](docs/CHANGELOG.md).
 
