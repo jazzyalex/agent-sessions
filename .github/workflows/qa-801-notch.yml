@@ -1,0 +1,47 @@
+name: macOS 26 notch QA for 8.0.1
+on:
+  push:
+    branches: [qa/8.0.1-macos26-notch]
+permissions:
+  contents: read
+jobs:
+  notch:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify runtime and release source
+        run: |
+          set -euo pipefail
+          release=$(sw_vers -productVersion)
+          test "${release%%.*}" = 26
+          git diff --exit-code 501c336b6a61906fdda67d69dd3cfea3d26cd127 HEAD -- AgentSessions AgentSessions.xcodeproj
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          python3 scripts/check_xcode_version.py
+      - name: Build the release candidate
+        run: |
+          set -euo pipefail
+          xcodebuild -project AgentSessions.xcodeproj -scheme AgentSessions \
+            -configuration Debug -destination 'platform=macOS' \
+            -derivedDataPath .deriveddata-localization CODE_SIGNING_ALLOWED=NO build \
+            > "$RUNNER_TEMP/notch-build.log" 2>&1 || { tail -100 "$RUNNER_TEMP/notch-build.log"; exit 1; }
+      - name: Capture the open notch before and after a delayed quota reply
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/notch-evidence"
+          mkdir -p "$evidence"
+          cp .github/qa-notch/{notch.m,agy,run.sh} "$evidence/"
+          bash "$evidence/run.sh" "$PWD/.deriveddata-localization/Build/Products/Debug/AgentSessions.app" 2>&1 | tee "$evidence/run.log"
+      - name: Upload notch images and dimensions
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos26-notch-evidence
+          path: |
+            ${{ runner.temp }}/notch-evidence/*.png
+            ${{ runner.temp }}/notch-evidence/run.log
+          if-no-files-found: ignore
+          retention-days: 3

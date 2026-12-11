@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+case "${1:-}" in
+  --help)
+    echo 'Options: --conversation --print --output-format'
+    echo '  usage   Show local quota fixture'
+    ;;
+  usage)
+    [ "${2:-}" = "--json" ]
+    touch "$root/request-started"
+    for attempt in {1..100}; do
+      if [ -f "$root/send-quota" ]; then
+        cat "$root/quota-fixture.json"
+        exit 0
+      fi
+      sleep 0.1
+    done
+    exit 8
+    ;;
+  *) exit 2 ;;
+esac
