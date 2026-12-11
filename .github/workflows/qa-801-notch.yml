@@ -1,4 +1,4 @@
-name: macOS 26 notch QA for 8.0.1
+name: macOS 26 notch QA for 8.0.1 (Intel fallback)
 on:
   push:
     branches: [qa/8.0.1-macos26-notch]
@@ -6,13 +6,13 @@ permissions:
   contents: read
 jobs:
   notch:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Verify runtime and release source
         run: |
           set -euo pipefail
