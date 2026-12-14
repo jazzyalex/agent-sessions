@@ -8,6 +8,10 @@ All notable changes to this project will be documented in this file.
 
 - **OpenCode Go quota in Quota Meter.** See your 5-hour, weekly, and monthly OpenCode Go balances and reset times next to your other agents. Turn on **Enable OpenCode Go tracking** in **Settings → Usage Tracking**. It reads the API key OpenCode already stores and, only while the section is visible, sends it to opencode.ai to fetch your usage.
 
+### Fixes
+
+- **OpenCode Go quota clears when the key changes during a refresh.** If the meter is visible, it fetches the balance for the new key as soon as it discards the old response.
+
 ## [8.0.2] - 2026-12-15
 
 ### Highlights

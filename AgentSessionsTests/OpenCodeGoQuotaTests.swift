@@ -163,6 +163,64 @@ final class OpenCodeGoQuotaTests: XCTestCase {
         XCTAssertFalse(a.fingerprint.contains("sk-synthetic-a"))
     }
 
+    #if DEBUG
+    func testLoopbackFixtureUsesOnlyItsDedicatedToken() throws {
+        let home = try makeHome()
+        let storedKey = "fixture-file"
+        let environmentKey = "fixture-env"
+        try writeAuth(#"{"opencode-go":{"type":"api","key":"fixture-file"}}"#,
+                      at: ".local/share/opencode/auth.json", in: home)
+        let fixtureURL = "http://127.0.0.1:8765/usage"
+        let withoutToken = [
+            "AS_TEST_OPENCODE_GO_USAGE_URL": fixtureURL,
+            "OPENCODE_GO_API_KEY": environmentKey
+        ]
+        let probeWithoutToken = OpenCodeGoQuotaProbe(environment: { withoutToken }, homeDirectory: home)
+        XCTAssertNil(probeWithoutToken.resolveCredential())
+        XCTAssertNil(probeWithoutToken.request(token: environmentKey))
+        XCTAssertNil(probeWithoutToken.request(token: storedKey))
+
+        let fixtureValue = "fixture-local"
+        let withToken = withoutToken.merging(["AS_TEST_OPENCODE_GO_USAGE_TOKEN": fixtureValue]) { _, new in new }
+        let probeWithToken = OpenCodeGoQuotaProbe(environment: { withToken }, homeDirectory: home)
+        let credential = try XCTUnwrap(probeWithToken.resolveCredential())
+        XCTAssertEqual(credential.token, fixtureValue)
+        let request = try XCTUnwrap(probeWithToken.request(token: credential.token))
+        XCTAssertEqual(request.url?.absoluteString, fixtureURL)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer \(fixtureValue)")
+        XCTAssertNil(probeWithToken.request(token: environmentKey))
+        XCTAssertNil(probeWithToken.request(token: storedKey))
+    }
+    #endif
+
+    func testQuotaSessionDisablesStorageAndRejectsRedirects() async throws {
+        let session = OpenCodeGoQuotaProbe.session
+        XCTAssertNil(session.configuration.urlCache)
+        XCTAssertNil(session.configuration.httpCookieStorage)
+        XCTAssertFalse(session.configuration.httpShouldSetCookies)
+        XCTAssertNil(session.configuration.urlCredentialStorage)
+
+        let endpoint = URL(string: "https://quota.example.invalid/usage")!
+        let task = session.dataTask(with: endpoint)
+        defer { task.cancel() }
+        let delegate = try XCTUnwrap(session.delegate as? URLSessionTaskDelegate)
+        for destination in [endpoint.appendingPathComponent("redirect"), URL(string: "https://example.invalid/")!] {
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: endpoint, statusCode: 307, httpVersion: nil,
+                headerFields: ["Location": destination.absoluteString]
+            ))
+            var redirect = URLRequest(url: destination)
+            redirect.setValue("Bearer synthetic-redirect-token", forHTTPHeaderField: "Authorization")
+            let decision = expectation(description: "Redirect decision")
+            delegate.urlSession?(session, task: task, willPerformHTTPRedirection: response,
+                                 newRequest: redirect) { request in
+                XCTAssertNil(request)
+                decision.fulfill()
+            }
+            await fulfillment(of: [decision], timeout: 1)
+        }
+    }
+
     @MainActor
     func testStateRetainsRecentSnapshotOnTransientFailureAndClearsOnAuthFailure() {
         let observed = Date()
@@ -364,6 +422,57 @@ final class OpenCodeGoQuotaTests: XCTestCase {
         harness.calls[1].continuation.resume(returning: .failure(.timedOut))
         await harness.settle()
         XCTAssertEqual(harness.store.state, .unavailable(.timedOut))
+        harness.store.setDemand(surface, enabled: false)
+    }
+
+    @MainActor
+    func testReplacementBeforeCompletionClearsOldReadingAndFetchesWithoutPoll() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        harness.store.setDemand(surface, enabled: true)
+        defer { harness.store.setDemand(surface, enabled: false) }
+        await harness.waitForCalls(1)
+        let oldReading = Self.snapshot(rolling: 10)
+        harness.calls[0].continuation.resume(returning: .success(oldReading))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .ready(oldReading))
+
+        harness.store.refresh()
+        await harness.waitForCalls(2)
+        harness.credential = Self.credential("sk-synthetic-account-b")
+        harness.calls[1].continuation.resume(returning: .success(Self.snapshot(rolling: 20)))
+
+        await harness.waitForCalls(3)
+        XCTAssertEqual(harness.store.state, .loading)
+        guard harness.calls.count == 3 else { return }
+        XCTAssertEqual(harness.calls[2].token, "sk-synthetic-account-b")
+        let newReading = Self.snapshot(rolling: 80)
+        harness.calls[2].continuation.resume(returning: .success(newReading))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .ready(newReading))
+    }
+
+    @MainActor
+    func testRemovalBeforeCompletionClearsOldReadingWithoutPoll() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        harness.store.setDemand(surface, enabled: true)
+        await harness.waitForCalls(1)
+        let oldReading = Self.snapshot(rolling: 10)
+        harness.calls[0].continuation.resume(returning: .success(oldReading))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .ready(oldReading))
+
+        harness.store.refresh()
+        await harness.waitForCalls(2)
+        harness.credential = nil
+        harness.calls[1].continuation.resume(returning: .success(Self.snapshot(rolling: 20)))
+
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .unavailable(.missingKey))
+        XCTAssertNil(harness.store.boundFingerprint)
+        XCTAssertFalse(harness.store.isRequestInFlight)
+        XCTAssertEqual(harness.calls.count, 2)
         harness.store.setDemand(surface, enabled: false)
     }
 

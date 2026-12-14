@@ -239,32 +239,70 @@ enum OpenCodeGoAuthResolver {
     }
 }
 
-enum OpenCodeGoQuotaProbe {
+struct OpenCodeGoQuotaProbe {
     static let productionEndpoint = URL(string: "https://opencode.ai/inference/go/v1/usage")!
 
-    /// Debug builds can point at a local synthetic server for UI checks
-    /// (`AS_TEST_OPENCODE_GO_USAGE_URL=http://127.0.0.1:<port>/usage`). Only loopback
-    /// hosts are accepted, so a key is never sent anywhere else.
-    static var endpoint: URL {
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        return URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
+    private let endpoint: URL?
+    private let environment: () -> [String: String]
+    private let homeDirectory: URL
+
+    init(
+        environment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment },
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) {
+        self.environment = environment
+        self.homeDirectory = homeDirectory
+        self.endpoint = Self.endpoint(environment: environment())
+    }
+
+    private static func endpoint(environment: [String: String]) -> URL? {
         #if DEBUG
-        if let raw = ProcessInfo.processInfo.environment["AS_TEST_OPENCODE_GO_USAGE_URL"],
-           let url = URL(string: raw),
-           url.scheme == "http",
-           url.host == "127.0.0.1" || url.host == "localhost" {
+        // UI fixtures can use http://127.0.0.1:<port>/usage with a separate test token.
+        if let raw = environment["AS_TEST_OPENCODE_GO_USAGE_URL"] {
+            guard let url = URL(string: raw), url.scheme == "http",
+                  url.host == "127.0.0.1" || url.host == "localhost",
+                  url.user == nil, url.password == nil else { return nil }
             return url
         }
         #endif
         return productionEndpoint
     }
 
-    static func fetch(
-        token: String,
-        session: URLSession = .shared
-    ) async -> Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError> {
+    private var fixtureCredential: OpenCodeGoCredential? {
+        let key = "AS_TEST_OPENCODE_GO_USAGE_TOKEN"
+        guard let token = environment()[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else { return nil }
+        return OpenCodeGoCredential(token: token, source: .environment(key), isGoSpecific: true)
+    }
+
+    func resolveCredential() -> OpenCodeGoCredential? {
+        guard let endpoint else { return nil }
+        if endpoint != Self.productionEndpoint { return fixtureCredential }
+        return OpenCodeGoAuthResolver.resolveCredential(environment: environment(), homeDirectory: homeDirectory)
+    }
+
+    func request(token: String) -> URLRequest? {
         let activeToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !activeToken.isEmpty else {
-            return .failure(.missingKey)
-        }
+        guard let endpoint, !activeToken.isEmpty,
+              endpoint == Self.productionEndpoint || activeToken == fixtureCredential?.token else { return nil }
 
         var request = URLRequest(url: endpoint)
         request.httpMethod = "GET"
@@ -272,9 +310,13 @@ enum OpenCodeGoQuotaProbe {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(activeToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
 
+    func fetch(token: String) async -> Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError> {
+        guard let request = request(token: token) else { return .failure(.missingKey) }
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await Self.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure(.invalidResponse)
             }
@@ -309,7 +351,10 @@ final class OpenCodeGoQuotaStore: ObservableObject {
     typealias CredentialResolver = () -> OpenCodeGoCredential?
     typealias Fetcher = (String) async -> Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError>
 
-    static let shared = OpenCodeGoQuotaStore()
+    static let shared = {
+        let probe = OpenCodeGoQuotaProbe()
+        return OpenCodeGoQuotaStore(resolveCredential: probe.resolveCredential, fetch: probe.fetch)
+    }()
 
     static let refreshInterval: TimeInterval = 120
     static let pollInterval: Duration = .seconds(15)
@@ -355,8 +400,8 @@ final class OpenCodeGoQuotaStore: ObservableObject {
     private var nextRefreshAt: Date?
 
     init(
-        resolveCredential: @escaping CredentialResolver = { OpenCodeGoAuthResolver.resolveCredential() },
-        fetch: @escaping Fetcher = { await OpenCodeGoQuotaProbe.fetch(token: $0) },
+        resolveCredential: @escaping CredentialResolver,
+        fetch: @escaping Fetcher,
         now: @escaping () -> Date = Date.init
     ) {
         self.resolveCredential = resolveCredential
@@ -453,7 +498,11 @@ final class OpenCodeGoQuotaStore: ObservableObject {
         guard inFlight?.id == requestID else { return }
         inFlight = nil
         refreshing = false
-        guard active, boundFingerprint == fingerprint else { return }
+        guard active else { return }
+        guard bindCredential()?.fingerprint == fingerprint else {
+            refresh()
+            return
+        }
 
         let current = now()
         switch result {
