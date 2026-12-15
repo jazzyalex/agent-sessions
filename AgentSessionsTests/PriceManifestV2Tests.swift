@@ -83,9 +83,10 @@ final class PriceManifestV2Tests: XCTestCase {
         XCTAssertEqual(transport.requestCount, 7, "success resets the failure cadence")
     }
 
-    func testNovember62And52StandardFastAndContextRates() throws {
+    func testAstraSolAndClaudeStandardFastAndContextRates() throws {
         let snapshot = RunwayPriceTable.makeForTesting().snapshot()
         for (slug, input, read, output, shortWrite, longWrite, threshold) in [
+            ("gpt-6.3-astra", 8.0, 0.40, 40.0, 10.0, 20.0, 272_000),
             ("gpt-6.2-astra", 8.0, 0.40, 40.0, 10.0, 20.0, 272_000),
             ("gpt-6.2-sol", 2.0, 0.10, 10.0, 2.5, 5.0, 272_000),
             ("claude-fable-5-2", 8.0, 0.20, 40.0, 10.0, 16.0, 0),

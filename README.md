@@ -55,9 +55,9 @@ Updates are signed, notarized, and delivered through Sparkle.
 
 ## What's new
 
+- [8.0.2](docs/CHANGELOG.md) adds GPT-6.3 Astra cost estimates to Session Runway.
 - [8.0.1](https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0.1) reads Grok Build 2.x history, fixes Quota Meter refresh and layout, and updates cost estimates.
 - [8.0](https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0) brings Antigravity Desktop and CLI together in Sessions. Browse conversations by project and see live estimated CLI burn in Quota Meter.
-- [7.0.2](https://github.com/jazzyalex/agent-sessions/releases/tag/v7.0.2) fixes the Desktop Quota Meter crash and verifies newer session formats across eight agents.
 
 Browse [all release notes](https://github.com/jazzyalex/agent-sessions/releases) or read the [changelog](docs/CHANGELOG.md).
 

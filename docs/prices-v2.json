@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "sequence": 2026121001,
-  "updated": "2026-12-10",
+  "sequence": 2026121501,
+  "updated": "2026-12-15",
   "antigravityQuota": {
     "basis": "Google AI Pro. Claude Sonnet 5.5 Low held-out check for the default and one Gemini 4 Neon Medium turn for the Gemini pool. Other models and plans use reference estimates.",
     "fallback": { "weeklyPointsPerDollar": 22.989924, "fiveHourPointsPerDollar": 45.980075, "fallbackPriceModel": "claude-sonnet-5-5" },
@@ -44,6 +44,7 @@
     "claude-3-opus":    { "inputPerMTok": 15.0, "cachedInputPerMTok": 1.5,  "outputPerMTok": 75.0, "cacheWritePerMTok": 18.75, "cacheWrite1hPerMTok": 30.0 },
     "claude-3-5-sonnet":{ "inputPerMTok": 3.0,  "cachedInputPerMTok": 0.3,  "outputPerMTok": 15.0, "cacheWritePerMTok": 3.75, "cacheWrite1hPerMTok": 6.0 },
     "claude-3-5-haiku": { "inputPerMTok": 0.8,  "cachedInputPerMTok": 0.08, "outputPerMTok": 4.0,  "cacheWritePerMTok": 1.0,  "cacheWrite1hPerMTok": 1.6 },
+    "gpt-6.3-astra": {"inputPerMTok": 8.0, "cachedInputPerMTok": 0.4, "outputPerMTok": 40.0, "cacheWritePerMTok": 10.0, "cacheWrite1hPerMTok": 20.0, "fast": {"inputPerMTok": 16.0, "cachedInputPerMTok": 0.8, "outputPerMTok": 80.0, "cacheWritePerMTok": 20.0, "cacheWrite1hPerMTok": 40.0}, "longContext": {"thresholdInputTokens": 272000, "inputMultiplier": 2.0, "outputMultiplier": 1.5}},
     "gpt-6.2-astra": {"inputPerMTok": 8.0, "cachedInputPerMTok": 0.4, "outputPerMTok": 40.0, "cacheWritePerMTok": 10.0, "cacheWrite1hPerMTok": 20.0, "fast": {"inputPerMTok": 16.0, "cachedInputPerMTok": 0.8, "outputPerMTok": 80.0, "cacheWritePerMTok": 20.0, "cacheWrite1hPerMTok": 40.0}, "longContext": {"thresholdInputTokens": 272000, "inputMultiplier": 2.0, "outputMultiplier": 1.5}},
     "gpt-6.2-sol": {"inputPerMTok": 2.0, "cachedInputPerMTok": 0.1, "outputPerMTok": 10.0, "cacheWritePerMTok": 2.5, "cacheWrite1hPerMTok": 5.0, "fast": {"inputPerMTok": 4.0, "cachedInputPerMTok": 0.2, "outputPerMTok": 20.0, "cacheWritePerMTok": 5.0, "cacheWrite1hPerMTok": 10.0}, "longContext": {"thresholdInputTokens": 272000, "inputMultiplier": 2.0, "outputMultiplier": 1.5}},
     "gpt-6-astra":     { "inputPerMTok": 10.0, "cachedInputPerMTok": 1.0,   "outputPerMTok": 50.0, "cacheWritePerMTok": 12.5, "cacheWrite1hPerMTok": 25.0,
