@@ -1,14 +1,15 @@
-agent_sessions_version: "8.0+unreleased"
-as_of_commit: "387c34ad"
-as_of_date: 2026-12-10
+agent_sessions_version: "8.0.1+unreleased"
+as_of_commit: "f02fa44a"
+as_of_date: 2026-12-15
 workflow_doc: "docs/agent-support/workflow.md"
 notes:
-  - "Ceilings and holds derive from scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json. See the append-only ledger and tracker for prior verification."
+  - "Ceilings and holds derive from scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json. See the append-only ledger and tracker for prior verification."
 
 agents:
   codex_cli:
-    max_verified_version: "0.176.0"
+    max_verified_version: "0.177.4"
     notes:
+      - "2026-12-15. 0.177.4. Stable native tool turn, transcript schema, discovery and Codex status."
       - "0.176.0 Native current-build tool session, terminal quota status and discovery passed. Fixtures cover the new response and world-state records."
       - "0.172.0 passes a native tool session and the live Codex status probe. Redacted fixtures cover additional compaction metadata."
       - "Stable 0.169.0 tool replay, refreshed schema and quota probe verified. Desktop alpha fields have fixture coverage."
@@ -18,8 +19,9 @@ agents:
       - "Resources/Fixtures/stage0/agents/codex/large.jsonl"
       - "Resources/Fixtures/stage0/agents/codex/schema_drift.jsonl"
   claude_code:
-    max_verified_version: "2.1.345"
+    max_verified_version: "2.1.347"
     notes:
+      - "2026-12-15. 2.1.347. Stable native tool turn, transcript schema, discovery and authenticated Claude usage."
       - "2.1.345 Native current-build tool session, authenticated usage, service status and discovery passed. Fixtures cover added routing and setup records."
       - "2.1.334 passes a native tool session and the authenticated usage probe. Provenance records remain metadata."
       - "2.1.326 tool session, refreshed schema and usage probes verified. Saved-file framing remains metadata."
@@ -31,8 +33,9 @@ agents:
       - "Resources/Fixtures/stage0/agents/claude/subagent/0a1b2c3d-4e5f-4061-8071-2a3b4c5d6e7f.jsonl"
       - "Resources/Fixtures/stage0/agents/claude/subagent/0a1b2c3d-4e5f-4061-8071-2a3b4c5d6e7f/subagents/agent-a0ad4f44468bdf20d.jsonl"
   antigravity:
-    max_verified_version: "1.5.28"
+    max_verified_version: "1.5.31"
     notes:
+      - "2026-12-15. 1.5.31. Stable native tool call and result, CLI schema and discovery."
       - "1.5.28 Native current-build tool session, schema and discovery passed."
       - "1.5.21 passes a native tool session and the storage probe. System error records remain metadata."
       - "1.5.10 tool session matches the fixture. Explicit planner response models now drive usage pricing."
@@ -43,8 +46,9 @@ agents:
       - "Resources/Fixtures/stage0/agents/antigravity/desktop_small.jsonl"
       - "Resources/Fixtures/stage0/agents/antigravity/cli_schema_drift.jsonl"
   copilot_cli:
-    max_verified_version: "1.0.124"
+    max_verified_version: "1.0.127"
     notes:
+      - "2026-12-15. 1.0.127. Stable native tool execution and result, schema and discovery."
       - "1.0.124 Native current-build tool execution and result, schema and discovery passed."
       - "1.0.118 passes a native tool session. Context and tool inventory records remain metadata."
       - "1.0.113 tool session and refreshed schema verified. User messages keep their existing interpretation."
@@ -91,8 +95,9 @@ agents:
       - "Resources/Fixtures/stage0/agents/opencode/sqlite_v2/session_message/model-switched.json"
       - "Resources/Fixtures/stage0/agents/opencode/sqlite_v2/session_message/assistant-failed.json"
   hermes:
-    max_verified_version: "1.0.0"
+    max_verified_version: "1.0.4"
     notes:
+      - "2026-12-15. 1.0.4. Stable native SQLite tool turn, schema and discovery."
       - "1.0.0 Native 1.0.0 tool execution, schema and discovery passed."
       - "0.23.5 passes a native tool session and weekly discovery with tool-call index metadata covered."
       - "Native tool session and final weekly verified. See the ledger for evidence."
@@ -105,6 +110,7 @@ agents:
     # 2026.8.1-2026.9.x were blocked by OpenClaw's own deferred doctor migrations
     # (openclaw/openclaw#133881, #133962); 2026.10.5 runs again from the owner's profile.
     max_verified_version: "2026.12.8"
+    hold: {"version":"2026.12.12","reason":"Retired compaction config and schema 45 to 47 migration require owner maintenance. The local probe also failed with a temporary valid config.","since":"2026-12-15"}
     notes:
       - "Native tool session verified in SQLite after the local database reached schema 45."
       - "A local-only rerun on 2026.11.5 recorded four tool calls and four results in SQLite and matched the baseline. The Gateway stayed off, no heartbeat jobs were created, and all probe processes exited."
@@ -119,6 +125,7 @@ agents:
       - "scripts/tests/test_openclaw_sqlite_monitoring.py"
   cursor:
     max_verified_version: "2026.11.13"
+    hold: {"version":"2026.12.14","reason":"Legacy Cursor CLI is unavailable on this host. Retained SQLite discovery passed.","since":"2026-12-15"}
     notes:
       - "The cursor-agent and agent aliases can now identify as Grok Build. Agent Sessions keeps retained Cursor SQLite and JSONL histories under Cursor. Grok Build uses /resume-cursor to import a legacy session."
       - "Native tool session and final weekly verified. See the ledger for evidence."
@@ -133,8 +140,9 @@ agents:
       - "AgentSessionsTests/CursorSessionParserTests.swift"
       - "scripts/tests/test_cursor_sqlite_probe.py"
   pi:
-    max_verified_version: "1.9.1"
+    max_verified_version: "1.10.0"
     notes:
+      - "2026-12-15. 1.10.0. Stable native JSONL tool call and result, schema and discovery."
       - "Native tool session matched after recording the additive system message sections.model field."
       - "1.7.0 passes a native tool session and weekly discovery with no schema changes."
       - "Pi 1.5.2 passed a native tool session after OpenAI sign-in renewal. The one-run GPT-6.1 Sol override produced a tool call and result, and weekly discovery and schema checks passed."
@@ -158,8 +166,9 @@ agents:
       - "AgentSessionsTests/PiResumeCommandBuilderTests.swift"
       - "AgentSessionsTests/PiCLIEnvironmentTests.swift"
   kimi_code:
-    max_verified_version: "2.10.0"
+    max_verified_version: "2.10.1"
     notes:
+      - "2026-12-15. 2.10.1. Stable native loop tool call and result, schema and discovery."
       - "2.10.0 Native current-build tool execution and result passed. Tool-settlement and added call metadata have redacted coverage."
       - "2.8.1 passes a native tool session. Redacted fixtures preserve the reply-model and raw tool-argument fields."
       - "2.6.3 tool session and refreshed schema verified. Omitted cache-read counts remain unknown."
@@ -186,9 +195,10 @@ agents:
       - "AgentSessionsTests/KimiSessionDiscoveryTests.swift"
       - "AgentSessionsTests/KimiResumeCommandBuilderTests.swift"
   grok_cli:
-    max_verified_version: "2.0.15"
+    max_verified_version: "2.0.21"
     legacy_max_verified_version: "1.0.88"
     notes:
+      - "2026-12-15. 2.0.21. Stable Grok Build SQLite paired tools and discovery."
       - "Unified Grok Build CLI: SQLite transcript discovery, browsing, and search were verified with a native tool turn. The legacy JSONL channel was last verified at 1.0.88."
       - "1.0.88 stable on PATH. Fresh authenticated tool session and discovery verified."
     version_field: "not_logged"
@@ -216,7 +226,7 @@ agents:
       - "scripts/grok_chat_schema_probe.py"
   qwen_code:
     max_verified_version: "0.14.3"
-    hold: {"version":"0.29.9","reason":"No active local provider or fresh-session driver. Retained sessions support the recorded 0.14.3 ceiling.","since":"2026-11-17"}
+    hold: {"version":"0.30.2","reason":"No active local provider or fresh-session driver. Retained sessions support the recorded 0.14.3 ceiling.","since":"2026-11-17"}
     notes:
       - "Unavailable maintainer lane. No active local provider or native driver; the prior ceiling still applies."
     version_field: "record.version"
@@ -315,9 +325,9 @@ agents:
       - "AgentSessionsTests/ClineIntegrationTests.swift"
       - "scripts/tests/test_cline_monitoring.py"
   deepseek_harness:
-    max_verified_version: "0.2.2-rc.5"
-    hold: {"version":"0.2.3-alpha.4","reason":"The installed 0.2.2-rc.5 native turn passed. Upstream 0.2.3-alpha.4 is an unverified prerelease.","since":"2026-12-10"}
+    max_verified_version: "0.3.0-rc.2"
     notes:
+      - "2026-12-15. 0.3.0-rc.2. Installed 0.3.0-rc.2 prerelease native v4 tool turn only."
       - "Installed prerelease verified with a fresh native tool session and weekly schema and discovery checks."
       - "The approved 0.2.2-rc.4 prerelease wrote a fresh compressed v4 tool session that matched the baseline and passed production replay."
     version_field: "repository release/tag plus physical header version 0-4; fixtures pin source commits ddefc45fbc7f8e46dd73185e68295696d1297887, 639ed015397290b3745d163aafe02ffee4aa3f84 (tag dsh-v0.2.0-rc.2) and 687f282e8625c6b8d11ff58211a90524be2e4317 (tag dsh-v0.2.1-rc.2)"
@@ -339,6 +349,7 @@ agents:
       - "AgentSessionsTests/Resources/Fixtures/stage0/agents/deepseek-harness/v2_minimal_session.jsonl"
       - "AgentSessionsTests/Resources/Fixtures/stage0/agents/deepseek-harness/v3_minimal_session.jsonl"
       - "AgentSessionsTests/Resources/Fixtures/stage0/agents/deepseek-harness/v4_tool_session.jsonl"
+      - "AgentSessionsTests/Resources/Fixtures/stage0/agents/deepseek-harness/v4_system_prompt_sections.jsonl"
       - "AgentSessionsTests/Resources/Fixtures/stage0/agents/deepseek-harness/v3_agent_instructions_source.jsonl"
       - "AgentSessionsTests/Resources/Fixtures/stage0/agents/deepseek-harness/unknown_ignorable_event.jsonl"
       - "AgentSessionsTests/Resources/Fixtures/stage0/agents/deepseek-harness/v0_minimal_session.jsonl.zstd"

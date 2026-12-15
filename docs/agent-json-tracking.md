@@ -18,6 +18,10 @@ Update this file when:
 
 ## Upstream Version Check Log
 
+### 2026-12-15 — stable CLI and native format sweep
+
+Ten stable builds passed native tool sessions and weekly checks. The installed DeepSeek Harness 0.3.0-rc.2 prerelease passed with redacted system-prompt section metadata. Fixtures also cover Codex persistent turn metadata from an alpha writer, Claude reminder and attribution records, Antigravity tool exit status, Copilot managed model defaults, and Kimi per-step model and provider. OpenClaw 2026.12.12 requires an owner-managed schema 45 to 47 migration, and the legacy Cursor CLI is unavailable. The pricing scan now resolves GPT-6.3 Astra from the published rates. Evidence `scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json`.
+
 ### 2026-12-10 — Grok Build transition and local format follow-up
 
 Grok Build CLI 2.0.15 matched the SQLite baseline with a native tool call and result. Cursor's former CLI aliases now identify as Grok Build. Agent Sessions continues to read retained Cursor SQLite and JSONL transcripts under Cursor, and Grok Build provides `/resume-cursor` to import those sessions. Unified Grok transcripts, legacy Grok JSONL, and old Cursor stores keep their respective discovery paths. OpenClaw 2026.12.8 passed after its local agent database migrated from schema 38 to 45. Pi 1.9.1 and Cline 3.0.76 passed, with Cline using its active OpenAI Codex OAuth provider. [Grok Build release notes](https://docs.grok.com/build/whats-new) · [Cursor transition announcement](https://forum.cursor.com/t/cursor-is-now-grok-build/179623)

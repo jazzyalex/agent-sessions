@@ -1,3 +1,56 @@
+## 2026-12-15 · Full agent session format update
+status: done
+
+The sweep updated Antigravity from 1.5.28 to 1.5.31, Claude Code from 2.1.346 to 2.1.347, Copilot from 1.0.125 to 1.0.127, Hermes from 1.0.0 to 1.0.4, Kimi from 2.10.0 to 2.10.1, and OpenClaw from 2026.12.11 to 2026.12.12. The Hermes updater reported an error after reaching the new version. The exact `v1.0.4` tag and native tool session confirmed the installation. Update report `scripts/probe_scan_output/agent_watch/20261215-182822-195819Z-p4398/report.json`
+
+The final weekly scan confirms fresh stable tool sessions for Codex, Claude Code, Antigravity, Copilot, OpenCode, Hermes, Pi, Kimi, Grok Build, and Cline. The installed DeepSeek Harness 0.3.0-rc.2 prerelease also passed. Grok's native turn cleared the preflight auth concern. All nine configured live probes passed, and the weekly LaunchAgent was refreshed and verified for Mondays at 09:00 local. Final weekly report `scripts/probe_scan_output/agent_watch/20261215-184515-562614Z-p21830/report.json`
+
+OpenClaw rejects the retired `agents.defaults.compaction` setting. A private configuration copy validated without it. The CLI then required a schema 45 → 47 migration and asked for active agents to stop. The original config checksum matched after the probe, and the probe's descendants exited. Legacy Cursor remains unavailable, with retained transcript discovery passing. Qwen lacks a working local provider. Devin 3000.17.16 and fx 0.0.20 await steward verification. OpenClaw local probe `scripts/probe_scan_output/agent_watch/20261215-183355-818447Z-p8753-prebump/report.json` · Private-config retry `scripts/probe_scan_output/agent_watch/20261215-183532-329655Z-p10237-prebump/report.json`
+
+GPT-6.3 Astra now prices at the published rates in the bundled table and both served manifests. The final weekly report lists Antigravity `MODEL_PLACEHOLDER_M533`, OpenCode `big-pickle`, and direct DeepSeek `deepseek-flash` as unpriced. Upstage's post-promotion documentation also conflicts. Redacted fixtures cover the additive session fields. The support records name audited baseline `f02fa44a`. [OpenAI pricing](https://developers.openai.com/api/docs/models/gpt-6.3-astra) · [Pricing backlog](docs/backlog.md#recent-model-prices-still-missing-a-reliable-historical-rate) · [Matrix](docs/agent-support/agent-support-matrix.yml) · [Ledger](docs/agent-support/agent-support-ledger.yml) · [Format log](docs/agent-json-tracking.md) · [Finding tracker](docs/agent-support/agent-format-tracker.jsonl)
+
+The initial production replay parsed 70 retained sessions, and the focused production replay parsed 35 sessions covering selected native turns and drift-bearing samples. Both had zero parse failures and zero empty transcripts. Python reported 666 passed and five subtests passed. The first full XCTest run caught inconsistent IDs in the synthetic DeepSeek fixture. With the header and delivery marker aligned, the full rerun recorded 4,864 passed, 11 skipped, and zero failures. The two renamed XCTest methods retained their existing cases and added coverage. The rerun is six passed tests above the release baseline of 4,858. Focused replay counts `scripts/probe_scan_output/replay/20261215-focused-counts.json` · Full XCTest result `.deriveddata-tests/Logs/Test/Run-AgentSessions-2026.12.15_10-47-38--0800.xcresult`
+
+Report paths under `scripts/probe_scan_output` and `.deriveddata-tests` refer to local artifacts.
+
+Suggested commit groups
+
+- Fixture and monitor coverage in `scripts/verify_dsh_fixture_manifest.py`, the five updated fixtures under `Resources/Fixtures/stage0/agents`, the DeepSeek Harness fixture and manifest under `AgentSessionsTests/Resources`, and the two fixture parity tests.
+- Pricing in `AgentSessions/CodexStatus/RunwayPriceTable.swift`, `docs/prices.json`, `docs/prices-v2.json`, `AgentSessionsTests/PriceManifestV2Tests.swift`, and the changelog and December summary.
+- Verification records in `docs/agent-support/{agent-support-matrix.yml,agent-support-ledger.yml,agent-format-tracker.jsonl}`, `docs/agent-json-tracking.md`, `docs/backlog.md`, and `RepoHandover.md`.
+
+## 2026-12-15 10:15 · Agent session format check · weekly scan and replay complete
+status: done
+
+**Scope:** Audited clean `main` at `f02fa44a` with preflight, the weekly scan, and production replay of retained sessions. Automatic approval review blocked the CLI update command because it changes installed software. The stable update and fresh native tool-session checks require explicit owner authorization. This check establishes no new verified version ceilings.
+
+**Evidence:** Final weekly report `scripts/probe_scan_output/agent_watch/20261215-181227-645082Z-p92956/report.json` resolved upstream versions for all 16 configured agents. All nine configured probes passed on the retry, including Codex status, Claude status and usage, and Grok's update check. Discovery passed 15 contracts, with fx missing its steward-owned local store. Preflight `scripts/probe_scan_output/agent_watch/20261215-180935-700715Z-p90583/report.json` flagged an expired Grok credential while the CLI auth-status check passed. A native turn would settle whether sign-in is needed.
+
+| Agent | Tier | Installed → upstream | Evidence still needed |
+|---|---|---|---|
+| Codex | Maintained | 0.177.4 → 0.177.4 | Stable native tool turn. The weekly schema diff came from an alpha writer. |
+| Claude Code | Maintained | 2.1.346 → 2.1.347 | Native tool turn on 2.1.347 and targeted replay of the prior 2.1.346 fields. |
+| Antigravity | Best-effort | 1.5.28 → 1.5.31 | Native tool turn on 1.5.31. |
+| Cline | Best-effort | 3.0.76 → 3.0.76 | Native tool turn. The report carries prior auth-failure evidence. |
+| Copilot | Best-effort | 1.0.125 → 1.0.127 | Current native sample to replace stale evidence. |
+| Cursor | Best-effort | Unresolved → 2026.12.14 | Retained discovery passed. Latest support needs a native legacy Cursor sample. |
+| DeepSeek Harness | Best-effort | 0.3.0-rc.2 → 0.3.0-rc.2 | Native evidence on the installed prerelease. The fixture manifest passed. |
+| Grok Build | Best-effort | 2.0.21 → 2.0.21 | Native tool turn to resolve stale evidence and the preflight auth warning. |
+| Hermes | Best-effort | 1.0.0 → 1.0.4 | Native tool turn on 1.0.4. |
+| Kimi | Best-effort | 2.10.0 → 2.10.1 | Current native sample to replace stale evidence. |
+| OpenClaw | Best-effort | 2026.12.11 → 2026.12.12 | Native tool turn through the local CLI. |
+| OpenCode | Best-effort | 2.5.1 → 2.5.1 | The weekly schema sample was written by 2.4.1. Repeat a native tool turn on 2.5.1 for this sweep. |
+| Pi | Best-effort | 1.10.0 → 1.10.0 | Current native sample to replace stale evidence. |
+| Qwen | Best-effort, maintainer-owned | 0.30.0 → 0.30.2 | A working provider and native evidence. The retained ceiling is 0.14.3. |
+| Devin | Steward-verified | Absent → 3000.17.16 | Steward verification beyond 3000.6.7. |
+| fx | Steward-verified | Absent → 0.0.20 | Steward verification beyond 0.0.7. |
+
+**Schema:** Five Codex samples totaling 3,133 records reported writer `0.178.0-alpha.5`. Watch the `persistent_mode.instructions` field and the `persistent_turn_budget` object with `deadline` and `instructions`. The purpose of `response_item.metadata.delivered_assistant_message` also needs confirmation. The December 14 report `scripts/probe_scan_output/agent_watch/20261214-170003-723807Z-p13181/report.json` saw Claude `critical_system_reminder`, `bashEditDiff`, and `textAuthors` in a mixed 2.1.345/2.1.346 sample. Today's Claude union contained only 2.1.345 writer evidence. Review those earlier shapes before claiming coverage for newer builds.
+
+**Pricing:** `gpt-6.3-astra` appeared in Codex usage and lacks a table entry. OpenAI lists $8 input, $0.40 cached input, and $40 output per million tokens for Standard. The official model page also lists Fast and long-context rates. Antigravity's `MODEL_PLACEHOLDER_M533` overrode a Gemini 4 Neon Medium selection in a sampled response and needs attribution evidence before a general mapping. Existing gaps for OpenCode `big-pickle` and DeepSeek `deepseek-flash` are recorded in the backlog. Pricing verification was partial. [OpenAI GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) · [Pricing backlog](docs/backlog.md#recent-model-prices-still-missing-a-reliable-historical-rate)
+
+**Tests:** Python scripts reported 666 passed and five subtests passed. Targeted XCTest reported five passed, zero failed, and zero skipped in `.deriveddata-tests/Logs/Test/Run-AgentSessions-2026.12.15_10-11-46--0800.xcresult`. Production replay `scripts/probe_scan_output/replay/counts.json` parsed 70 sessions with zero parser failures or empty transcripts. Recorded usage was complete for Codex 20/20, Claude 20/20, Copilot 5/5, Kimi 3/5, and OpenCode 6/20. The replay classified the other Kimi and OpenCode sessions as no emitted usage or no usable usage. The OpenCode histogram included provider-limit, auth, and abort records. The replay covered these five sources.
+
 ## 2026-11-23 11:56 · Agent Sessions 7.0 · deployed and verified
 status: done
 
