@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [8.0.2] - 2026-12-15
+
 ### Highlights
 
 - **GPT-6.3 Astra cost estimates.** Session Runway prices recorded usage at the published Standard, Fast, cache, and long-context rates.
