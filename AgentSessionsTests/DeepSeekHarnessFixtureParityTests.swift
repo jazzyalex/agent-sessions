@@ -297,7 +297,7 @@ final class DeepSeekHarnessFixtureParityTests: XCTestCase {
         XCTAssertEqual(normalizedRepresentations[0], normalizedRepresentations[1])
     }
 
-    func testMonitorOnlyAgentInstructionSourceFixtureIsAdmitted() throws {
+    func testMonitorOnlySystemAndAgentInstructionSourceFixturesAreAdmitted() throws {
         let dir = try fixtureDir()
         let file = "v3_agent_instructions_source.jsonl"
         let manifest = try manifest(in: dir)
@@ -313,6 +313,21 @@ final class DeepSeekHarnessFixtureParityTests: XCTestCase {
         XCTAssertEqual(source["kind"] as? String, "agent-instructions")
         let changes = try XCTUnwrap(source["changes"] as? [[String: Any]])
         XCTAssertEqual(Set(changes[0].keys), ["action", "scope", "path", "digest"])
+
+        let v4File = "v4_system_prompt_sections.jsonl"
+        let v4Entry = try manifestEntry(v4File, in: manifestEntries(manifest))
+        XCTAssertTrue((v4Entry["expectedOutcome"] as? String)?.hasPrefix("monitor-only:") == true)
+        let v4Result = try DeepSeekHarnessArtifactReader.read(
+            url: dir.appendingPathComponent(v4File), compression: .plain)
+        XCTAssertEqual(v4Result.header.version, 4)
+        let v4Events = try DeepSeekHarnessHistoricalNormalizer.normalize(v4Result)
+        let systemMessage = try XCTUnwrap(v4Events.first { $0.canonicalType == "system/message" })
+        let message = try XCTUnwrap(systemMessage.data["message"] as? [String: Any])
+        let systemSource = try XCTUnwrap(message["source"] as? [String: Any])
+        XCTAssertEqual(systemSource["kind"] as? String, "system-prompt")
+        let sections = try XCTUnwrap(systemSource["sections"] as? [[String: Any]])
+        let section = try XCTUnwrap(sections.first)
+        XCTAssertEqual(Set(section.keys), ["contentIndex", "name", "order", "state"])
     }
 
     func testFutureVersionRejectsAtPhysicalRead() throws {

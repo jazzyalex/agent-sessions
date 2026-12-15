@@ -39,6 +39,8 @@ final class Stage0GoldenFixturesTests: XCTestCase {
             (claude, "\"type\":\"api-request-route\"", nil, "routing and credential metadata belongs to the skipped request-log family"),
             (claude, "\"type\":\"denial-counts\"", .meta, "denial counters are metadata"),
             (claude, "\"savedCopyFraming\"", .meta, "saved file framing remains attachment metadata"),
+            (claude, "\"critical_system_reminder\"", .meta, "critical system reminders stay out of the user transcript"),
+            (claude, "\"subagent_file_changes\"", .meta, "subagent file-change summaries remain system metadata"),
             (claude, "\"type\":\"data-flow-records\"", .meta, "data flow records are metadata"),
             (claude, "\"type\":\"data-flow-incomplete\"", .meta, "incomplete data flow markers are metadata"),
             (claude, "\"type\":\"derived-from\"", .meta, "session provenance is metadata"),
