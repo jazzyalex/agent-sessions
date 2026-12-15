@@ -11,7 +11,7 @@ Also search [Codex](https://jazzyalex.github.io/agent-sessions/guides/codex-loca
 Open source. Your session history stays on your Mac. No telemetry.
 
 <p align="center">
-  <a href="https://github.com/jazzyalex/agent-sessions/releases/download/v8.0.1/AgentSessions-8.0.1.dmg"><b>Download Agent Sessions 8.0.1</b></a>
+  <a href="https://github.com/jazzyalex/agent-sessions/releases/download/v8.0.2/AgentSessions-8.0.2.dmg"><b>Download Agent Sessions 8.0.2</b></a>
   ·
   <a href="https://jazzyalex.github.io/agent-sessions/?campaign=github&ref=readme-demo#antigravity-runway">Watch the Antigravity demo</a>
   ·
@@ -28,7 +28,7 @@ Requires macOS 14 or later.
 
 ## Install
 
-Open [AgentSessions-8.0.1.dmg](https://github.com/jazzyalex/agent-sessions/releases/download/v8.0.1/AgentSessions-8.0.1.dmg) and drag **Agent Sessions.app** into Applications, or install with Homebrew.
+Open [AgentSessions-8.0.2.dmg](https://github.com/jazzyalex/agent-sessions/releases/download/v8.0.2/AgentSessions-8.0.2.dmg) and drag **Agent Sessions.app** into Applications, or install with Homebrew.
 
 ```bash
 brew install --cask jazzyalex/agent-sessions/agent-sessions
@@ -55,7 +55,7 @@ Updates are signed, notarized, and delivered through Sparkle.
 
 ## What's new
 
-- [8.0.2](docs/CHANGELOG.md) adds GPT-6.3 Astra cost estimates to Session Runway.
+- [8.0.2](https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0.2) adds GPT-6.3 Astra cost estimates to Session Runway.
 - [8.0.1](https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0.1) reads Grok Build 2.x history, fixes Quota Meter refresh and layout, and updates cost estimates.
 - [8.0](https://github.com/jazzyalex/agent-sessions/releases/tag/v8.0) brings Antigravity Desktop and CLI together in Sessions. Browse conversations by project and see live estimated CLI burn in Quota Meter.
 
