@@ -1,9 +1,9 @@
-agent_sessions_version: "8.0.1+unreleased"
-as_of_commit: "f02fa44a"
-as_of_date: 2026-12-15
+agent_sessions_version: "8.0.2+unreleased"
+as_of_commit: "45c472e8"
+as_of_date: 2026-12-16
 workflow_doc: "docs/agent-support/workflow.md"
 notes:
-  - "Ceilings and holds derive from scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json. See the append-only ledger and tracker for prior verification."
+  - "The December 15 sweep is recorded in scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json. The December 16 OpenClaw entry follows a targeted offline check. See the ledger for both scopes."
 
 agents:
   codex_cli:
@@ -109,10 +109,9 @@ agents:
   openclaw:
     # 2026.8.1-2026.9.x were blocked by OpenClaw's own deferred doctor migrations
     # (openclaw/openclaw#133881, #133962); 2026.10.5 runs again from the owner's profile.
-    max_verified_version: "2026.12.8"
-    hold: {"version":"2026.12.12","reason":"Retired compaction config and schema 45 to 47 migration require owner maintenance. The local probe also failed with a temporary valid config.","since":"2026-12-15"}
+    max_verified_version: "2026.12.12"
     notes:
-      - "Native tool session verified in SQLite after the local database reached schema 45."
+      - "2026-12-16. Installed build 2026.12.12 (7ee53db) verified from a saved local tool turn in SQLite schema 47. The offline comparison passed against the updated modelPromptProjection fixture."
       - "A local-only rerun on 2026.11.5 recorded four tool calls and four results in SQLite and matched the baseline. The Gateway stayed off, no heartbeat jobs were created, and all probe processes exited."
     version_field: "not_logged"
     evidence_fixtures:

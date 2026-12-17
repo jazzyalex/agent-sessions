@@ -9,6 +9,21 @@
 # - Claude + Codex include separate "usage/limits" channels which must be monitored.
 #
 entries:
+  - agent_sessions_version: "8.0.2+unreleased"
+    as_of_date_utc: "2026-12-16"
+    as_of_commit: "45c472e8"
+    note: "OpenClaw's config repair and schema 45 to 47 migration cleared the previous hold. Offline comparison of the saved native tool turn against the updated modelPromptProjection fixture found zero unknown fields and zero parse errors across eight events. The installed build was verified with 46 focused XCTest and 133 Python checks, and OpenClaw stayed shut down during the offline follow-up."
+    report: "scripts/probe_scan_output/agent_watch/20261216-202422-027868Z-p2233-prebump/report.json"
+    verified:
+      openclaw:
+        sessions:
+          max_verified_version: "2026.12.12"
+          scope: "Installed build 7ee53db only. Saved local native tool turn, SQLite schema 47, and offline parser and baseline validation."
+          evidence:
+            - "scripts/probe_scan_output/agent_watch/20261216-202422-027868Z-p2233-prebump/report.json"
+            - "Resources/Fixtures/stage0/agents/openclaw/sqlite/openclaw-agent.sql"
+            - "AgentSessionsTests/OpenClawSqliteStoreTests.swift"
+            - "scripts/tests/test_openclaw_sqlite_monitoring.py"
   - agent_sessions_version: "8.0.1+unreleased"
     as_of_date_utc: "2026-12-15"
     as_of_commit: "f02fa44a"
