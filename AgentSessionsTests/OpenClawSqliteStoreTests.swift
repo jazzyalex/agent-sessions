@@ -87,7 +87,9 @@ final class OpenClawSqliteStoreTests: XCTestCase {
         let database = try makeFixtureDatabase()
         let native = try session("openclaw-fixture-native", in: database)
         XCTAssertEqual(native.lightweightCwd, "/tmp/repo")
-        XCTAssertNotNil(native.lightweightTitle)
+        XCTAssertEqual(native.lightweightTitle, "Run pwd, then say hello")
+        let full = try XCTUnwrap(OpenClawSqliteReader.loadFullSession(databaseURL: database, sessionID: native.id))
+        XCTAssertEqual(full.events.filter { $0.kind == .user }.compactMap(\.text), ["Run pwd, then say hello"])
     }
 
     // MARK: - Compressed rows

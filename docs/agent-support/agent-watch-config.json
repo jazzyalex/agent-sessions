@@ -164,12 +164,11 @@
       },
       "prebump": {
         "driver": "opencode_run",
-        "fallback_models": ["moonshotai/kimi-k2.7"],
+        "fallback_models": ["opencode/nemotron-3.5-super-vl-free"],
         "drop_env_prefixes": ["OPENCODE_"],
-        "model": "moonshotai/kimi-k2.7-code",
-        "opencode_api_key": {"provider": "moonshotai", "env_var": "MOONSHOT_API_KEY"},
+        "model": "opencode/deepseek-v4.1-flash-free",
         "sandbox": {"mode": "home_override", "subdir": "opencode_sandbox"},
-        "prompt": "Use the shell tool to run pwd, then say hello in one sentence.",
+        "prompt": "Call the bash tool exactly once with the command pwd. Wait for the result before answering. Do not open or modify any files. Then report the working directory in one short sentence.",
         "required_schema_buckets_by_store": {
           "session_v2": [
             "session_message.user",
@@ -445,16 +444,12 @@
       }
     },
     "cursor": {
+      "exclude_installed_version_pattern": "(?im)^grok\\s",
       "cadence": { "daily": false, "weekly": true },
       "installed_version_cmd": ["cursor-agent", "--version"],
       "install": {"argv":["cursor-agent","update"],"version_probe":["cursor-agent","--version"]},
       "preflight": {"credential_files":[],"credential_required":false},
-      "installed_version_fallback_cmds": [
-        ["agent", "--version"],
-        ["cursor", "--version"],
-        ["/Applications/Cursor.app/Contents/Resources/app/bin/cursor", "--version"],
-        ["~/Applications/Cursor.app/Contents/Resources/app/bin/cursor", "--version"]
-      ],
+      "installed_version_fallback_cmds": [["agent", "--version"]],
       "verified_version_source": "docs/agent-support/agent-support-matrix.yml#agents.cursor.max_verified_version",
       "upstream": [
         {
@@ -631,29 +626,72 @@
       }
     },
     "grok": {
-      "cadence": { "daily": false, "weekly": true },
-      "installed_version_cmd": ["grok", "--version"],
-      "install": {"argv":["grok","update","--version","{version}"],"version_probe":["grok","--version"]},
-      "preflight": {"credential_files":["~/.grok/auth.json"],"credential_required":false,"auth_argv":["grok","models"]},
-      "verified_version_source": "docs/agent-support/agent-support-matrix.yml#agents.grok_cli.max_verified_version",
-      "upstream": [
-        {
-          "kind": "url_regex_semver_max",
-          "url": "https://formulae.brew.sh/api/cask/grok-build.json",
-          "pattern": "grok-(\\d+\\.\\d+\\.\\d+)-macos-(?:aarch64|x86_64)",
-          "note": "Grok Build ships as a native binary via the grok-build Homebrew cask (x.ai/cli/...), not npm, and the cask can lag an x.ai release. The grok_update_check probe declares latest_version_key: latestVersion, and agent_watch reconciles the two by taking the HIGHER version, recording the provenance in upstream.parsed_version_provenance and printing a latest_disagree token on the weekly summary whenever they differ. Max, not replace: the CLI answers for its own pinned channel, so a lower CLI answer must never be allowed to hide a newer published release."
-        }
+      "cadence": {
+        "daily": false,
+        "weekly": true
+      },
+      "installed_version_cmd": [
+        "grok",
+        "--version"
       ],
+      "install": {
+        "argv": [
+          "grok",
+          "update",
+          "--version",
+          "{version}"
+        ],
+        "version_probe": [
+          "grok",
+          "--version"
+        ]
+      },
+      "preflight": {
+        "credential_files": [
+          "~/.grok/auth.json"
+        ],
+        "credential_required": false,
+        "auth_argv": [
+          "grok",
+          "models"
+        ]
+      },
+      "verified_version_source": "docs/agent-support/agent-support-matrix.yml#agents.grok_cli.max_verified_version",
+      "upstream": [],
+      "_upstream_note": "The CLI updater reports the latest build in its installed family. Grok Build 2.x uses the unified x.ai distribution and SQLite sessions.",
       "risk_keywords": {
-        "schema": ["session", "jsonl", "chat_history", "summary", "format", "schema", "transcript", "storage", "migration", "chat_format_version", "subagent"],
-        "usage": ["usage", "token", "tokens", "limit", "quota"]
+        "schema": [
+          "session",
+          "jsonl",
+          "chat_history",
+          "summary",
+          "format",
+          "schema",
+          "transcript",
+          "storage",
+          "migration",
+          "chat_format_version",
+          "subagent"
+        ],
+        "usage": [
+          "usage",
+          "token",
+          "tokens",
+          "limit",
+          "quota"
+        ]
       },
       "weekly": {
         "local_schema": {
           "kind": "jsonl_newest",
-          "roots": ["~/.grok/sessions"],
+          "roots": [
+            "~/.grok/sessions"
+          ],
           "glob": "*/*/chat_history.jsonl",
-          "required_types": ["user", "assistant"],
+          "required_types": [
+            "user",
+            "assistant"
+          ],
           "max_lines": 2500
         },
         "freshness_window_days": 30,
@@ -674,25 +712,85 @@
           {
             "kind": "script",
             "label": "grok_update_check",
-            "argv": ["grok", "update", "--check", "--json"],
+            "argv": [
+              "grok",
+              "update",
+              "--check",
+              "--json"
+            ],
             "timeout_seconds": 30,
             "parse": "grok_update_json",
             "latest_version_key": "latestVersion"
           }
-        ]
+        ],
+        "unified_local_schema": {
+          "kind": "grok_unified_newest",
+          "roots": [
+            "$GROK_HOME/agent-host/sessions",
+            "~/.grok/agent-host/sessions"
+          ],
+          "glob": "*/session.sqlite",
+          "max_lines": 2500
+        },
+        "unified_discovery_path_contract": {
+          "description": "Grok Build CLI sessions live under agent-host/sessions/<UUID> with an adjacent versioned meta.json.",
+          "patterns": [
+            "/agent-host/sessions/[0-9a-fA-F-]{36}/session\\.sqlite$"
+          ],
+          "required_companion_files": [
+            {
+              "path": "meta.json",
+              "must_parse": "json_object"
+            }
+          ]
+        }
       },
       "prebump": {
         "driver": "grok_single",
-        "sandbox": { "mode": "home_override", "subdir": "grok_sandbox" },
+        "sandbox": {
+          "mode": "home_override",
+          "subdir": "grok_sandbox"
+        },
         "prompt": "Say hi, then use your file-listing tool to list the files in the current directory.",
         "timeout_seconds": 240,
-        "credential_files": ["~/.grok/auth.json"],
+        "credential_files": [
+          "~/.grok/auth.json"
+        ],
         "_credential_note": "Grok exposes NO api-key environment variable (its only documented one is GROK_SANDBOX), so the env-var-first branch of prepare_auth can never fire and the credential-file copy is the only auth path. ~/.grok/auth.json is an OAuth record keyed by issuer URL and carries account PII (email, name, user_id, team_id) alongside the token, which is why it is declared a credential_file - strict 0600-mode hygiene gate - and never a support_file. It is copied into the throwaway sandbox HOME and torn down with it.",
         "discover_session": {
           "kind": "grok_session_newest",
-          "roots": [".grok/sessions"],
-          "globs": ["*/*/chat_history.jsonl"],
-          "required_types": ["user", "assistant"]
+          "roots": [
+            ".grok/sessions"
+          ],
+          "globs": [
+            "*/*/chat_history.jsonl"
+          ],
+          "required_types": [
+            "user",
+            "assistant"
+          ]
+        },
+        "unified": {
+          "driver": "grok_unified",
+          "real_home_session": true,
+          "credential_files": [],
+          "prompt": "Call the local shell tool to list the files in this directory. Then report the filename you saw.",
+          "discover_session": {
+            "roots": [
+              "agent-host/sessions"
+            ],
+            "globs": [
+              "*/session.sqlite"
+            ],
+            "required_types": []
+          },
+          "required_schema_buckets": [
+            "unified.meta",
+            "unified.manifest",
+            "unified.block.tool-call",
+            "unified.block.tool-result",
+            "unified.completed_tool"
+          ]
         }
       }
     },

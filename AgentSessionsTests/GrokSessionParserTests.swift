@@ -1,4 +1,5 @@
 import XCTest
+import SQLite3
 @testable import AgentSessions
 
 /// The fixture reproduces the Grok CLI 1.0.0 transcript schema
@@ -49,6 +50,98 @@ final class GrokSessionParserTests: XCTestCase {
         try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
         return sessionDir
+    }
+
+    func testUnifiedSQLiteDiscoveryTranscriptAndSearch() async throws {
+        let (home, db) = try stageUnified()
+        let discovery = GrokSessionDiscovery(customRoot: home.path)
+        XCTAssertEqual(discovery.discoverSessionFiles().map { CursorBackendDetector.normalizedSystemAliasPath($0.path) },
+                       [CursorBackendDetector.normalizedSystemAliasPath(db.path)])
+        let preview = try XCTUnwrap(GrokSessionParser.parseFile(at: db))
+        XCTAssertTrue(preview.events.isEmpty)
+        let session = try XCTUnwrap(GrokSessionParser.parseFileFull(at: db))
+        XCTAssertEqual(session.source, .grok)
+        XCTAssertEqual(session.id, sessionID)
+        XCTAssertEqual(session.model, "grok-4.7")
+        XCTAssertEqual(session.events.map(\.kind), [.user, .assistant, .tool_call, .tool_result])
+        XCTAssertEqual(session.events[2].toolCallID, "shell-id")
+        XCTAssertEqual(session.events[3].toolCallID, "shell-id")
+        XCTAssertEqual(session.events[3].toolOutput, "proof-result")
+
+        let query = try SearchQuery("proof-result", tokenizer: SearchTokenizer())
+        let search = await SearchSourceScanner.scan(session: session, query: query)
+        XCTAssertEqual(search.truth, .yes)
+        XCTAssertTrue(search.summary.complete)
+    }
+
+    func testUnifiedSQLiteRejectsBrokenConversationRoot() throws {
+        let (home, db) = try stageUnified(brokenRoot: true)
+        XCTAssertNotNil(GrokSessionParser.parseFile(at: db))
+        XCTAssertNil(GrokSessionParser.parseFileFull(at: db))
+        XCTAssertEqual(GrokSessionDiscovery(customRoot: home.path).discoverSessionFiles().map { CursorBackendDetector.normalizedSystemAliasPath($0.path) },
+                       [CursorBackendDetector.normalizedSystemAliasPath(db.path)])
+    }
+
+    func testNativeUnifiedReplayWhenConfigured() throws {
+        guard let path = ProcessInfo.processInfo.environment["AS_GROK_UNIFIED_REPLAY_DB"] else {
+            throw XCTSkip("A real unified CLI database was not supplied.")
+        }
+        let url = URL(fileURLWithPath: path)
+        let session = try XCTUnwrap(GrokSessionParser.parseFileFull(at: url))
+        let call = try XCTUnwrap(session.events.first { $0.kind == .tool_call })
+        XCTAssertNotNil(call.toolCallID)
+        XCTAssertTrue(session.events.contains { $0.kind == .tool_result && $0.toolCallID == call.toolCallID })
+        XCTAssertTrue(session.events.contains { $0.kind == .user })
+        XCTAssertTrue(session.events.contains { $0.kind == .assistant })
+    }
+
+    private func stageUnified(brokenRoot: Bool = false) throws -> (URL, URL) {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let session = home.appendingPathComponent("agent-host/sessions/\(sessionID)", isDirectory: true)
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        try Data("""
+        {"sessionId":"\(sessionID)","schemaVersion":1,"isArchived":false,"workspacePaths":["/tmp/project"],"createdAtMs":1000}
+        """.utf8).write(to: session.appendingPathComponent("meta.json"))
+        let url = session.appendingPathComponent("session.sqlite")
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        func execute(_ sql: String) throws {
+            guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+                throw NSError(domain: "GrokUnifiedFixture", code: 1)
+            }
+        }
+        try execute("""
+        CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB);
+        CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB);
+        """)
+        func blob(_ bytes: Data, key: String) throws {
+            let hex = bytes.map { String(format: "%02x", $0) }.joined()
+            try execute("INSERT INTO cursorDiskKV VALUES ('agentKv:blob:\(key)', X'\(hex)');")
+        }
+        let rootKey = String(repeating: "a", count: 64)
+        let rootRows = [
+            #"{"role":"system","content":"never-visible"}"#,
+            #"{"role":"user","content":"injected","providerOptions":{"cursor":{"userInfoRenderedWorkspaceFolders":[]}}}"#,
+            #"{"role":"user","content":[{"type":"text","text":"Read the working directory"}]}"#,
+            #"{"role":"assistant","content":[{"type":"reasoning","text":"hidden-reasoning"},{"type":"text","text":"Checking"},{"type":"tool-call","toolCallId":"shell-id","toolName":"shell","args":{"command":"pwd"}}]}"#,
+            #"{"role":"tool","content":[{"type":"tool-result","toolCallId":"shell-id","toolName":"shell","result":"proof-result"}]}"#,
+        ]
+        var root = Data()
+        for (index, row) in rootRows.enumerated() {
+            let byte = UInt8(index + 1)
+            root.append(contentsOf: [0x0a, 0x20])
+            root.append(Data(repeating: byte, count: 32))
+            if brokenRoot && index == 3 { continue }
+            try blob(Data(row.utf8), key: String(repeating: String(format: "%02x", byte), count: 32))
+        }
+        try blob(root, key: rootKey)
+        try execute("""
+        INSERT INTO ItemTable VALUES ('agentHost:sessionManifest','{"sessionId":"\(sessionID)","manifestVersion":1,"latestRootBlobIdHex":"\(rootKey)"}');
+        INSERT INTO ItemTable VALUES ('agentHost:turnModel','{"modelId":"grok-4.7"}');
+        """)
+        return (home, url)
     }
 
     func testParsesIdentityFromSidecar() throws {

@@ -126,6 +126,33 @@ def test_v2_store_is_sampled_when_it_holds_the_newest_session(tmp_path):
     assert not any(k.startswith("message.") or k.startswith("part.") for k in keys), "v1 rows must not be mixed in"
 
 
+def test_v2_sample_merges_same_session_split_parts_with_inline_content(tmp_path):
+    db = tmp_path / "opencode.db"
+    _write_db(db, v1_updated=100, v2_updated=200,
+              mutate_assistant=lambda data: data["content"].pop())
+    completed = {"type": "tool", "id": "call", "name": "shell",
+                 "state": {"status": "completed", "content": [{"type": "text", "text": "/tmp"}]}}
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE session_part (session_id TEXT, message_id TEXT, ordinal INTEGER, data TEXT)")
+        conn.executemany(
+            "INSERT INTO session_part VALUES (?, 'msg_a', 0, ?)",
+            [("ses_v2", json.dumps(completed)), ("ses_other", "not JSON")],
+        )
+
+    fp = _fingerprint(db)
+    assert fp["parse_errors"] == 0
+    assert fp["part_rows_parsed"] == 1
+    assert fp["type_counts"]["session_message.assistant.content.text"] == 1
+    assert fp["type_counts"]["session_message.assistant.tool_state.completed"] == 1
+
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE session_part SET data = 'not JSON' WHERE session_id = 'ses_v2'")
+    fp = _fingerprint(db)
+    assert fp["parse_errors"] == 1
+    assert "session_message.assistant.tool_state.completed" not in fp["type_keys"]
+    assert fp["type_counts"]["session_message.assistant.content.text"] == 1
+
+
 def test_v2_sample_unions_recent_sessions_so_a_short_newest_one_is_not_thin(tmp_path):
     # 2026-10-27: a one-line manual session was the newest, and the weekly
     # reported blocked_thin_sample although richer sessions from the day before existed.

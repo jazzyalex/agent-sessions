@@ -128,7 +128,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         try exec("""
         UPDATE session_v2 SET version = '2.4.1' WHERE id = 'ses_native';
         INSERT INTO session_message VALUES ('msg_external', 'ses_native', 'assistant', 6, 9070, 9080,
-            '{"content":[{"type":"text","text":"shadowinline"}],"tokens":{"input":5,"output":1}}');
+            '{"content":[{"type":"text","text":"appendedinline"}],"tokens":{"input":5,"output":1}}');
         INSERT INTO session_part VALUES
             ('msg_external', 'ses_native', 3, 'text', NULL, 9074, 9074, '{"type":"text","text":"externalclosing"}'),
             ('msg_external', 'ses_native', 0, 'text', NULL, 9071, 9071, '{"type":"text","text":"externalopening"}'),
@@ -141,10 +141,13 @@ final class OpenCodeV2StoreTests: XCTestCase {
 
         let full = try XCTUnwrap(OpenCodeSqliteReader.loadFullSession(customRoot: dbURL.path, sessionID: "ses_native"))
         XCTAssertEqual(full.events.filter { $0.kind == .assistant }.compactMap(\.text),
-                       ["Big Pickle is still listed.", "externalopening", "externalclosing"])
+                       ["Big Pickle is still listed.", "externalopening", "externalclosing", "appendedinline"])
         let opening = try XCTUnwrap(full.events.firstIndex { $0.text == "externalopening" })
         let tool = try XCTUnwrap(full.events.firstIndex { $0.toolOutput == "externaltoolresult" })
         let closing = try XCTUnwrap(full.events.firstIndex { $0.text == "externalclosing" })
+        let inline = try XCTUnwrap(full.events.firstIndex { $0.text == "appendedinline" })
+        XCTAssertLessThan(closing, inline)
+        XCTAssertNotEqual(full.events[opening].id, full.events[inline].id)
         XCTAssertLessThan(opening, tool)
         XCTAssertLessThan(tool, closing)
         XCTAssertTrue(full.events[tool..<closing].contains { $0.text == "[OpenCode reasoning part]" })
@@ -153,14 +156,15 @@ final class OpenCodeV2StoreTests: XCTestCase {
         let tokenizer = try SearchTokenizer()
         let cases: [(String, SearchQuery.Truth)] = [
             ("externalopening", .yes), ("externaltoolresult", .yes),
-            ("shadowinline", .no), ("foreigndata", .no), ("privatereasoningdetails", .no),
+            ("appendedinline", .yes), ("foreigndata", .no), ("privatereasoningdetails", .no),
         ]
         for (text, expected) in cases {
             let result = await SearchSourceScanner.scan(session: session, query: try SearchQuery(text, tokenizer: tokenizer))
             XCTAssertEqual(result.truth, expected, text)
             XCTAssertTrue(result.summary.complete, text)
         }
-        if let path = ProcessInfo.processInfo.environment["AS_OPENCODE_241_REPLAY_DB"] {
+        let environment = ProcessInfo.processInfo.environment
+        if let path = environment["AS_OPENCODE_V2_REPLAY_DB"] ?? environment["AS_OPENCODE_241_REPLAY_DB"] {
             try await verifyNativeExternalReply(at: path, tokenizer: tokenizer)
         }
     }
@@ -177,7 +181,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
             SELECT p.session_id, json_extract(p.data, '$.text')
             FROM session_part p JOIN session_v2 s ON s.id = p.session_id
             JOIN session_message m ON m.id = p.message_id AND m.session_id = p.session_id
-            WHERE s.version = '2.4.1' AND s.time_archived IS NULL AND p.type = 'text'
+            WHERE s.time_archived IS NULL AND p.type = 'text'
               AND m.type = 'assistant' AND json_array_length(m.data, '$.content') = 0
               AND length(trim(json_extract(p.data, '$.text'))) > 10
             ORDER BY s.time_updated DESC, m.seq, p.ordinal LIMIT 1;
@@ -185,7 +189,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
               sqlite3_step(statement) == SQLITE_ROW,
               let sessionID = sqlite3_column_text(statement, 0), let reply = sqlite3_column_text(statement, 1) else {
-            return XCTFail("No native OpenCode 2.4.1 external assistant reply found")
+            return XCTFail("No native OpenCode v2 external assistant reply found")
         }
         let id = String(cString: sessionID)
         let expected = String(cString: reply).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -205,7 +209,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         }
         XCTAssertTrue(foundExternalText, "Native assistant reply was missing from search source segments")
         XCTAssertTrue(source.complete, "Native search source scan was incomplete")
-        print("OpenCode 2.4.1 native transcript and search replay verified")
+        print("OpenCode v2 native transcript and search replay verified")
     }
 
     func testMalformedExternalPartDoesNotCertifyAnEmptySearch() async throws {

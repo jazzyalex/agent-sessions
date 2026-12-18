@@ -4,10 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+- **OpenCode Go quota in Quota Meter.** See your 5-hour, weekly, and monthly OpenCode Go balances and reset times next to your other agents. Turn on **Enable OpenCode Go tracking** in **Settings → Usage Tracking**. It reads the API key OpenCode already stores and, only while the section is visible, sends it to opencode.ai to fetch your usage.
+
 ### Fixes
 
-- **The floating Quota Meter keeps updating while you work in other apps.** It refreshes quota even when unpinned and pauses its background polling when you minimize, hide, or close it.
-- **Quota Meter in the menu bar no longer clips its last rows.** On macOS 26 the open notch stayed at a fixed height, so rows that loaded after opening, such as Antigravity quota, spilled below it. It now grows and shrinks with its content.
+- **OpenCode Go quota refreshes at reset and fits in the floating meter.** Expired readings are hidden until refreshed, and the meter includes the Go section in its height budget.
+- **OpenCode Go quota clears when the key changes during a refresh.** If the meter is visible, it fetches the balance for the new key as soon as it discards the old response.
+
+## [8.0.2] - 2026-12-15
+
+### Highlights
+
+- **GPT-6.3 Astra cost estimates.** Session Runway prices recorded usage at the published Standard, Fast, cache, and long-context rates.
+
+## [8.0.1] - 2026-12-11
+
+### Highlights
+
+- **Grok Build 2.x history is now available.** Browse Grok Build sessions with their messages and tool activity. Older Cursor sessions still appear under Cursor.
+
+### Improvements
+
+- **Updated cost estimates.** Session Runway covers the observed Gemini 4 Hydrogen and Neon effort variants. OpenCode estimates use the published promotional rates for DeepSeek V4.1 Flash and Solar Mini 4 on the dates they apply.
+
+### Bug Fixes
+
+- **The floating Quota Meter keeps updating while you work in other apps.** It refreshes even when unpinned and pauses background polling when minimized, hidden, or closed.
+- **The notch fits quota rows that load after it opens.** On macOS 26, the menu bar meter grows and shrinks with its contents.
+- **OpenCode retains more assistant content.** Transcripts and search include inline content when the same reply also stores parts separately.
+
+### Maintenance
+
+- Isolated the standalone Codex quota check from the app’s tmux cleanup.
 
 ## [8.0] - 2026-12-03
 

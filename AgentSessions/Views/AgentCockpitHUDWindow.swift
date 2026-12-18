@@ -29,9 +29,23 @@ enum HUDLimitsResizeAnchor {
 enum HUDLimitsContentHeight {
     static let minimum: CGFloat = 30
     static let maximum: CGFloat = 500
+    static let openCodeGoMonthlyRow: CGFloat = 20
+    static let openCodeGoMonthlyPadding: CGFloat = 4
+    static let openCodeGoSeparatorSpacing: CGFloat = 7
+    static let openCodeGoSeparatorRule: CGFloat = 1
 
-    static func clamped(_ contentHeight: CGFloat) -> CGFloat {
-        max(minimum, min(contentHeight, maximum))
+    static func openCodeGoRetryHeight(enlarged: Bool) -> CGFloat {
+        QuotaMeterTextMetrics.runwayRowHeight(enlarged: enlarged) + 2 * LayoutTokens.xs
+    }
+
+    // A saved frame can include the provider row, monthly row, retry caption,
+    // and one separator even before the new window has measured any content.
+    static let openCodeGoMaximum = QuotaMeterTextMetrics.providerRowHeight(enlarged: true)
+        + openCodeGoMonthlyRow + openCodeGoMonthlyPadding + openCodeGoRetryHeight(enlarged: true)
+        + openCodeGoSeparatorSpacing + openCodeGoSeparatorRule
+
+    static func clamped(_ contentHeight: CGFloat, openCodeGoHeight: CGFloat = 0) -> CGFloat {
+        max(minimum, min(contentHeight, maximum + min(openCodeGoHeight, openCodeGoMaximum)))
     }
 }
 
@@ -75,7 +89,8 @@ enum HUDLimitsSavedFrame {
 
     static func placementFrame(_ saved: CGRect) -> QuotaMeterPlacementResolver.SavedFrame {
         let maxWidth = HUDLimitsColumnLayout.compactContentWidth(enlarged: true)
-        let maxHeight = HUDLimitsContentHeight.maximum + toolbarHeight + disabledCalloutHeight
+        let maxHeight = HUDLimitsContentHeight.maximum + HUDLimitsContentHeight.openCodeGoMaximum
+            + toolbarHeight + disabledCalloutHeight
         // AppKit serializes the autosaved frame in whole points.
         if saved.width > ceil(maxWidth) || saved.height > ceil(maxHeight) {
             return .oversized(saved)
@@ -600,9 +615,8 @@ struct AgentCockpitHUDWindowConfigurator: NSViewRepresentable {
                                         includesToolbar: Bool) -> CGFloat {
             let chromeHeight = max(window.frame.height - window.contentLayoutRect.height, 0)
             let calloutHeight = includesDisabledCallout ? HUDLimitsSavedFrame.disabledCalloutHeight : 0
-            let clampedContentHeight = HUDLimitsContentHeight.clamped(contentHeight)
             return (includesToolbar ? HUDLimitsSavedFrame.toolbarHeight : 0)
-                + clampedContentHeight
+                + contentHeight
                 + calloutHeight
                 + chromeHeight
         }

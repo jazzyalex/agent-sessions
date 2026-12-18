@@ -40,7 +40,8 @@ final class QuotaDataPresentationTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(rates.byPool[.gemini]).weeklyPercentPerHour, 72, accuracy: 0.000001)
         XCTAssertEqual(try XCTUnwrap(rates.byPool[.claudeGPT]).fiveHourMinutesPerHour, 48, accuracy: 0.000001)
         XCTAssertEqual(try referenceRate("gemini-4-neon-xhigh", prices: prices).weeklyPercentPerHour, 48, accuracy: 0.000001)
-        XCTAssertEqual(try referenceRate("opencode/deepseek-v4.1-flash", prices: prices).weeklyPercentPerHour, 0.6, accuracy: 0.000001)
+        // The December 3 usage fixture falls within the OpenCode Console discount.
+        XCTAssertEqual(try referenceRate("opencode/deepseek-v4.1-flash", prices: prices).weeklyPercentPerHour, 0.24, accuracy: 0.000001)
     }
 
     func testAntigravityQuotaReferenceManifestRefreshKeepsLastGoodTable() throws {
