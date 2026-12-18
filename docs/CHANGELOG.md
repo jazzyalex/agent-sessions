@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - **OpenCode Go quota refreshes at reset and fits in the floating meter.** Expired readings are hidden until refreshed, and the meter includes the Go section in its height budget.
 - **OpenCode Go quota clears when the key changes during a refresh.** If the meter is visible, it fetches the balance for the new key as soon as it discards the old response.
+- **Claude quota recovers when the CLI renews its credentials.** Automatic refresh stops resending a rejected OAuth token and checks for a replacement without extending a server-imposed wait.
 
 ## [8.0.2] - 2026-12-15
 
