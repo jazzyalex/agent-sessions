@@ -656,4 +656,526 @@ final class ClaudeUsageSourceManagerTests: XCTestCase {
         XCTAssertFalse(ClaudeUsageSourceManager.shouldActivateWebFallbackDuringRateLimit(
             isAutoMode: false, webApiEnabled: true, usingWebFallback: false))
     }
+
+    // MARK: - Rejected OAuth token recovery
+
+    private final class OAuthSchedule: @unchecked Sendable {
+        struct Entry {
+            let delay: TimeInterval
+            let operation: @Sendable () async -> Void
+        }
+
+        private let lock = NSLock()
+        private var entries: [Entry] = []
+
+        func append(_ delay: TimeInterval, _ operation: @escaping @Sendable () async -> Void) {
+            lock.withLock { entries.append(Entry(delay: delay, operation: operation)) }
+        }
+
+        func take() throws -> Entry {
+            try lock.withLock { try XCTUnwrap(entries.isEmpty ? nil : entries.removeFirst()) }
+        }
+
+        var delays: [TimeInterval] { lock.withLock { entries.map(\.delay) } }
+    }
+
+    private final class OAuthCachePublications: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+
+        func record(_ snapshot: ClaudeLimitSnapshot) {
+            if snapshot.source == .cachedOAuth, snapshot.health == .live {
+                lock.withLock { count += 1 }
+            }
+        }
+
+        var liveCount: Int { lock.withLock { count } }
+    }
+
+    private actor OAuthFixture {
+        var token = "synthetic-A"
+        var requests: [String] = []
+        var outcomes: [Result<ClaudeOAuthUsageClient.Reading, ClaudeOAuthUsageClientError>] = []
+        var cached: ClaudeOAuthUsageClient.Reading?
+        var delegatedAttempts = 0
+        var pauseNextInvalidation: XCTestExpectation?
+        var invalidation: CheckedContinuation<Void, Never>?
+        var pauseNextRead: XCTestExpectation?
+        var read: CheckedContinuation<Void, Never>?
+        var onNetworkRequest: XCTestExpectation?
+
+        func resolve() -> ClaudeOAuthTokenResolver.ResolvedToken {
+            .init(token: token, source: .credentialsFile)
+        }
+
+        func changeToken(_ value: String) { token = value }
+
+        func enqueue(_ outcome: Result<ClaudeOAuthUsageClient.Reading, ClaudeOAuthUsageClientError>) {
+            outcomes.append(outcome)
+        }
+
+        func cache(_ reading: ClaudeOAuthUsageClient.Reading?) { cached = reading }
+
+        func fetch(_ token: String, _ policy: ClaudeOAuthUsageClient.FetchPolicy) async throws -> ClaudeOAuthUsageClient.Reading? {
+            if let expectation = pauseNextRead {
+                pauseNextRead = nil
+                await withCheckedContinuation { continuation in
+                    read = continuation
+                    expectation.fulfill()
+                }
+            }
+            if policy != .networkOnly, token == "synthetic-A", let cached { return cached }
+            guard policy != .cacheOnly else { return nil }
+            requests.append(token)
+            onNetworkRequest?.fulfill()
+            onNetworkRequest = nil
+            return try XCTUnwrap(outcomes.isEmpty ? nil : outcomes.removeFirst()).get()
+        }
+
+        func refreshCredential() -> ClaudeDelegatedTokenRefresh.RefreshResult {
+            delegatedAttempts += 1
+            return .noChange
+        }
+
+        func pauseRead(_ expectation: XCTestExpectation) { pauseNextRead = expectation }
+
+        func resumeRead() {
+            read?.resume()
+            read = nil
+        }
+
+        func expectNetworkRequest(_ expectation: XCTestExpectation) { onNetworkRequest = expectation }
+
+        func pauseInvalidation(_ expectation: XCTestExpectation) { pauseNextInvalidation = expectation }
+
+        func invalidate() async {
+            guard let expectation = pauseNextInvalidation else { return }
+            pauseNextInvalidation = nil
+            await withCheckedContinuation { continuation in
+                invalidation = continuation
+                expectation.fulfill()
+            }
+        }
+
+        func resumeInvalidation() {
+            invalidation?.resume()
+            invalidation = nil
+        }
+    }
+
+    private func makeOAuthManager(
+        _ fixture: OAuthFixture, _ schedule: OAuthSchedule,
+        retryState: ClaudeUsageSourceManager.OAuthRetryState = .init()
+    ) -> ClaudeUsageSourceManager {
+        ClaudeUsageSourceManager(
+            store: ClaudeUsageSnapshotStore(fileURL: tempStoreURL),
+            refreshScheduler: { delay, operation in
+                schedule.append(delay, operation)
+                return nil
+            },
+            oauth: .init(
+                resolve: { await fixture.resolve() },
+                invalidate: { await fixture.invalidate() },
+                fetch: { try await fixture.fetch($0, $1) },
+                refreshCredential: { await fixture.refreshCredential() },
+                probeCLI: { .signedIn },
+                tokenEvidence: { .found(await fixture.resolve().token) }
+            ),
+            oauthRetryState: retryState
+        )
+    }
+
+    private func oauthReading(cached: Bool = false) throws -> ClaudeOAuthUsageClient.Reading {
+        let body = #"{"five_hour":{"utilization":12,"resets_at":"2030-01-01T00:00:00Z"}}"#
+        return (try JSONDecoder().decode(ClaudeOAuthRawUsageResponse.self, from: Data(body.utf8)),
+                "synthetic-hash", body, cached, Date())
+    }
+
+    func testRejectedTokenSkipsAutomaticTransportAndExplicitRetryRechecksOnce() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        await fixture.enqueue(.failure(.unauthorized))
+        await fixture.enqueue(.failure(.unauthorized))
+        await manager.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        await manager.setVisibility(menuVisible: true, stripVisible: false, appIsActive: true)
+        // The initial start and visibility transition each queue a callback in
+        // the fake scheduler. In production the latter cancels the former.
+        _ = try schedule.take()
+        try await schedule.take().operation()
+        XCTAssertEqual(schedule.delays, [10])
+        try await schedule.take().operation()
+        XCTAssertEqual(schedule.delays, [30])
+        try await schedule.take().operation()
+        XCTAssertEqual(schedule.delays, [180])
+        await manager.refreshNow(userInitiated: false)
+        let automaticRequests = await fixture.requests
+        let automaticDelegatedAttempts = await fixture.delegatedAttempts
+        XCTAssertEqual(automaticRequests, ["synthetic-A"])
+        XCTAssertEqual(automaticDelegatedAttempts, 1)
+
+        await manager.refreshNow()
+        await manager.refreshNow(userInitiated: false)
+        let finalRequests = await fixture.requests
+        let finalDelegatedAttempts = await fixture.delegatedAttempts
+        XCTAssertEqual(finalRequests, ["synthetic-A", "synthetic-A"])
+        XCTAssertEqual(finalDelegatedAttempts, 2)
+        await manager.stop()
+    }
+
+    func testRejectedTokenCanServeMatchingCacheAndRotationRecovers() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        let cachedPublished = OAuthCachePublications()
+        await fixture.enqueue(.failure(.unauthorized))
+        await manager.start(mode: .oauthOnly, handler: { cachedPublished.record($0) }, availabilityHandler: { _ in })
+        try await schedule.take().operation()
+
+        await fixture.cache(try oauthReading(cached: true))
+        try await schedule.take().operation()
+        XCTAssertEqual(cachedPublished.liveCount, 1)
+        await fixture.cache(nil)
+        try await schedule.take().operation()
+        let beforeRotation = await fixture.requests
+        XCTAssertEqual(beforeRotation, ["synthetic-A"])
+
+        await fixture.changeToken("synthetic-B")
+        await fixture.enqueue(.success(try oauthReading()))
+        await manager.oauthCredentialsChanged()
+        let afterRotation = await fixture.requests
+        XCTAssertEqual(afterRotation, ["synthetic-A", "synthetic-B"])
+        await manager.stop()
+    }
+
+    func testStalled401CannotRestoreRejectionAfterNewerSuccess() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        let stalled = expectation(description: "401 waiting to invalidate the credential cache")
+        await fixture.pauseInvalidation(stalled)
+        await fixture.enqueue(.failure(.unauthorized))
+        await fixture.enqueue(.success(try oauthReading()))
+        await fixture.enqueue(.success(try oauthReading()))
+        await manager.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        let initial = try schedule.take()
+        let oldPoll = Task { await initial.operation() }
+        await fulfillment(of: [stalled], timeout: 2)
+
+        await manager.refreshNow()
+        await fixture.resumeInvalidation()
+        await oldPoll.value
+        try await schedule.take().operation()
+        let requests = await fixture.requests
+        let delegatedAttempts = await fixture.delegatedAttempts
+        XCTAssertEqual(requests, ["synthetic-A", "synthetic-A", "synthetic-A"])
+        XCTAssertEqual(delegatedAttempts, 0)
+        await manager.stop()
+    }
+
+    func testRejectedTokensSurviveRotationThroughSuccessAndFailure() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        await fixture.enqueue(.failure(.unauthorized))
+        await fixture.enqueue(.success(try oauthReading()))
+        await fixture.enqueue(.failure(.unauthorized))
+        await manager.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        try await schedule.take().operation()
+        for token in ["synthetic-B", "synthetic-A", "synthetic-B", "synthetic-A"] {
+            await fixture.changeToken(token)
+            await manager.oauthCredentialsChanged()
+        }
+        let requests = await fixture.requests
+        XCTAssertEqual(requests, ["synthetic-A", "synthetic-B", "synthetic-B"])
+        await manager.stop()
+    }
+
+    func testManagerReplacementPreservesRejectionAndBackoff() async throws {
+        let fixture = OAuthFixture()
+        let state = ClaudeUsageSourceManager.OAuthRetryState()
+        let firstSchedule = OAuthSchedule()
+        let first = makeOAuthManager(fixture, firstSchedule, retryState: state)
+        await fixture.enqueue(.failure(.unauthorized))
+        await first.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        try await firstSchedule.take().operation()
+        await first.stop()
+
+        let secondSchedule = OAuthSchedule()
+        let second = makeOAuthManager(fixture, secondSchedule, retryState: state)
+        await fixture.enqueue(.failure(.rateLimited(retryAfter: 3600)))
+        await second.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        try await secondSchedule.take().operation()
+        let afterReplacement = await fixture.requests
+        XCTAssertEqual(afterReplacement, ["synthetic-A"])
+        await fixture.changeToken("synthetic-B")
+        await second.oauthCredentialsChanged()
+        await second.stop()
+
+        let thirdSchedule = OAuthSchedule()
+        let third = makeOAuthManager(fixture, thirdSchedule, retryState: state)
+        await third.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        let delay = try thirdSchedule.take().delay
+        XCTAssertEqual(delay, 3610, accuracy: 2)
+        await third.refreshNow()
+        let duringBackoff = await fixture.requests
+        XCTAssertEqual(duringBackoff, ["synthetic-A", "synthetic-B"])
+        await third.stop()
+    }
+
+    func testManagerHandoffRecordsServerVerdictsFromRetiredRead() async throws {
+        for result in [ClaudeOAuthUsageClientError.unauthorized, .rateLimited(retryAfter: 3600)] {
+            let fixture = OAuthFixture()
+            let state = ClaudeUsageSourceManager.OAuthRetryState()
+            let oldSchedule = OAuthSchedule()
+            let old = makeOAuthManager(fixture, oldSchedule, retryState: state)
+            await fixture.enqueue(.failure(result))
+            let paused = expectation(description: "old read began")
+            await fixture.pauseRead(paused)
+            await old.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+            let oldPoll = try oldSchedule.take()
+            let running = Task { await oldPoll.operation() }
+            await fulfillment(of: [paused], timeout: 2)
+            await old.stop()
+
+            let newSchedule = OAuthSchedule()
+            let replacement = makeOAuthManager(fixture, newSchedule, retryState: state)
+            await replacement.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+            try await newSchedule.take().operation()
+            XCTAssertEqual(newSchedule.delays, [1])
+            await fixture.resumeRead()
+            await running.value
+            try await newSchedule.take().operation()
+            let requests = await fixture.requests
+            XCTAssertEqual(requests, ["synthetic-A"])
+            if case .rateLimited = result {
+                XCTAssertEqual(try newSchedule.take().delay, 3610, accuracy: 2)
+            }
+            await replacement.stop()
+        }
+    }
+
+    func testExplicitRetryQueuedDuringCacheReadStillRechecksRejectedToken() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        await fixture.enqueue(.failure(.unauthorized))
+        await fixture.enqueue(.success(try oauthReading()))
+        await manager.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        try await schedule.take().operation()
+        let stalled = expectation(description: "cache read suspended")
+        await fixture.pauseRead(stalled)
+        let poll = try schedule.take()
+        let running = Task { await poll.operation() }
+        await fulfillment(of: [stalled], timeout: 2)
+
+        let rechecked = expectation(description: "explicit Retry reached transport")
+        await fixture.expectNetworkRequest(rechecked)
+        await manager.refreshNow()
+        await fixture.resumeRead()
+        await running.value
+        await fulfillment(of: [rechecked], timeout: 2)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests, ["synthetic-A", "synthetic-A"])
+        await manager.stop()
+    }
+
+    func testCredentialChangeQueuedDuringCacheReadStillChecksFreshToken() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        await fixture.enqueue(.failure(.unauthorized))
+        await fixture.enqueue(.success(try oauthReading()))
+        await manager.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        try await schedule.take().operation()
+        let stalled = expectation(description: "cache read suspended")
+        await fixture.pauseRead(stalled)
+        let poll = try schedule.take()
+        let running = Task { await poll.operation() }
+        await fulfillment(of: [stalled], timeout: 2)
+
+        await fixture.cache(try oauthReading(cached: true))
+        await fixture.changeToken("synthetic-B")
+        let checked = expectation(description: "replacement reached transport")
+        await fixture.expectNetworkRequest(checked)
+        await manager.oauthCredentialsChanged()
+        await fixture.resumeRead()
+        await running.value
+        await fulfillment(of: [checked], timeout: 2)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests, ["synthetic-A", "synthetic-B"])
+        await manager.stop()
+    }
+
+    func testQueuedExplicitRetryRunsAfterRateLimitedReadDeadline() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        await fixture.enqueue(.failure(.unauthorized))
+        // The manager adds ten seconds; use a short synthetic effective wait.
+        await fixture.enqueue(.failure(.rateLimited(retryAfter: -9)))
+        await fixture.enqueue(.success(try oauthReading()))
+        await manager.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        try await schedule.take().operation()
+        _ = try schedule.take()
+
+        await fixture.changeToken("synthetic-B")
+        let stalled = expectation(description: "replacement transport suspended")
+        await fixture.pauseRead(stalled)
+        let running = Task { await manager.oauthCredentialsChanged() }
+        await fulfillment(of: [stalled], timeout: 2)
+        await fixture.changeToken("synthetic-A")
+        await manager.refreshNow()
+        await fixture.resumeRead()
+        await running.value
+
+        let deadline = try schedule.take()
+        XCTAssertEqual(deadline.delay, 1)
+        let beforeDeadline = await fixture.requests
+        XCTAssertEqual(beforeDeadline, ["synthetic-A", "synthetic-B"])
+        try await Task.sleep(for: .seconds(1.1))
+        let resolving = expectation(description: "deadline reload suspended")
+        await fixture.pauseInvalidation(resolving)
+        let retry = Task { await deadline.operation() }
+        await fulfillment(of: [resolving], timeout: 2)
+        await manager.refreshNow(userInitiated: false)
+        await fixture.resumeInvalidation()
+        await retry.value
+        let afterDeadline = await fixture.requests
+        XCTAssertEqual(afterDeadline, ["synthetic-A", "synthetic-B", "synthetic-A"])
+        await manager.stop()
+    }
+
+    func testExplicit401KeepsServingAnAlreadyVerifiedMatchingCache() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        let served = OAuthCachePublications()
+        await fixture.enqueue(.failure(.unauthorized))
+        await fixture.enqueue(.failure(.unauthorized))
+        await manager.start(mode: .oauthOnly, handler: { served.record($0) }, availabilityHandler: { _ in })
+        try await schedule.take().operation()
+        await fixture.cache(try oauthReading(cached: true))
+        try await schedule.take().operation()
+        XCTAssertEqual(served.liveCount, 1)
+        await fixture.cache(nil)
+        await manager.refreshNow()
+        XCTAssertEqual(served.liveCount, 2)
+        let requests = await fixture.requests
+        XCTAssertEqual(requests, ["synthetic-A", "synthetic-A"])
+        await manager.stop()
+    }
+
+    func testRetryAfterParsesDeltaSecondsAndHTTPDate() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "1994-11-06T08:49:37Z"))
+        let endpoint = URL(string: "https://example.invalid")!
+        for value in ["3600", "Sun, 06 Nov 1994 09:49:37 GMT"] {
+            let response = try XCTUnwrap(HTTPURLResponse(
+                url: endpoint, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": value]
+            ))
+            XCTAssertEqual(ClaudeOAuthUsageClient.retryDelay(for: response, now: now), 3600)
+        }
+    }
+
+    private final class RateLimitURLProtocol: URLProtocol {
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let retryAfter: String
+            if request.value(forHTTPHeaderField: "User-Agent") == "synthetic-date" {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+                retryAfter = formatter.string(from: Date().addingTimeInterval(3600))
+            } else {
+                retryAfter = "3600"
+            }
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 429, httpVersion: nil,
+                headerFields: ["Retry-After": retryAfter]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    func testUsageClientHonorsBothRetryAfterFormatsFrom429() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RateLimitURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        for agent in ["synthetic-date", "synthetic-seconds"] {
+            let client = ClaudeOAuthUsageClient(session: session, userAgent: agent)
+            do {
+                _ = try await client.fetch(token: "synthetic-token", policy: .networkOnly)
+                XCTFail("expected a rate limit")
+            } catch ClaudeOAuthUsageClientError.rateLimited(let delay) {
+                XCTAssertEqual(delay, 3600, accuracy: 2)
+            }
+        }
+    }
+
+    func testExpiredVerdictYieldsToMatchingCacheOnlyUntilExpiry() {
+        let now = Date()
+        XCTAssertEqual(ClaudeUsageSourceManager.cachedRejectionDisplayState(
+            .expired, cacheUntil: now.addingTimeInterval(1), now: now), .unknown)
+        XCTAssertEqual(ClaudeUsageSourceManager.cachedRejectionDisplayState(
+            .expired, cacheUntil: now, now: now), .expired)
+    }
+
+    func testSuppressedPollsStillActivateWebFallbackWithAnExistingReading() async throws {
+        let defaults = UserDefaults.standard
+        let preference = PreferencesKey.claudeWebApiEnabled
+        let original = defaults.object(forKey: preference)
+        defaults.set(true, forKey: preference)
+        defer { defaults.set(original, forKey: preference) }
+
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        await fixture.enqueue(.success(try oauthReading()))
+        await fixture.enqueue(.failure(.unauthorized))
+        await manager.start(mode: .auto, handler: { _ in }, availabilityHandler: { _ in })
+        await manager.setVisibility(menuVisible: true, stripVisible: false, appIsActive: true)
+        _ = try schedule.take()
+        try await schedule.take().operation()
+        try await schedule.take().operation()
+        XCTAssertEqual(schedule.delays, [10])
+        await fixture.cache(try oauthReading(cached: true))
+        try await schedule.take().operation()
+        XCTAssertEqual(schedule.delays, [30])
+        try await schedule.take().operation()
+        // The fake scheduler records the fallback without invoking its web client.
+        XCTAssertEqual(schedule.delays, [0, 180])
+        let requests = await fixture.requests
+        XCTAssertEqual(requests, ["synthetic-A", "synthetic-A"])
+        await manager.stop()
+    }
+
+    func testCredentialWatchAndWakePreserveServerBackoff() async throws {
+        let fixture = OAuthFixture()
+        let schedule = OAuthSchedule()
+        let manager = makeOAuthManager(fixture, schedule)
+        await fixture.enqueue(.failure(.unauthorized))
+        await fixture.enqueue(.failure(.rateLimited(retryAfter: 3600)))
+        await manager.start(mode: .oauthOnly, handler: { _ in }, availabilityHandler: { _ in })
+        try await schedule.take().operation()
+        _ = try schedule.take()
+        await fixture.changeToken("synthetic-B")
+        await manager.oauthCredentialsChanged()
+        XCTAssertEqual(schedule.delays, [3610])
+
+        await fixture.changeToken("synthetic-A")
+        await manager.oauthCredentialsChanged()
+        await manager.refreshNow(userInitiated: false)
+        await manager.refreshNow()
+        let requests = await fixture.requests
+        XCTAssertEqual(requests, ["synthetic-A", "synthetic-B"])
+        XCTAssertEqual(schedule.delays, [3610])
+        await manager.stop()
+    }
 }

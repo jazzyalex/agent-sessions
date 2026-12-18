@@ -87,6 +87,7 @@ final class ClaudeUsageModel: ObservableObject {
     /// Invalidates callbacks already queued by a stopped source manager. The
     /// callbacks deliberately yield before touching published state, so manager
     /// identity must survive that suspension explicitly.
+    private let oauthRetryState = ClaudeUsageSourceManager.OAuthRetryState()
     private var sourceManagerGeneration: UInt64 = 0
     // Kept for hard-probe diagnostics that need direct tmux access
     private var service: ClaudeStatusService?
@@ -300,7 +301,7 @@ final class ClaudeUsageModel: ObservableObject {
         }
 
         let mode = usageMode()
-        let mgr = ClaudeUsageSourceManager()
+        let mgr = ClaudeUsageSourceManager(oauthRetryState: oauthRetryState)
         self.sourceManager = mgr
 
         installWakeObservers()
@@ -313,6 +314,7 @@ final class ClaudeUsageModel: ObservableObject {
     private func stop() {
         sourceManagerGeneration &+= 1
         let mgr = sourceManager
+        mgr?.retireOAuthTransport()
         Task.detached {
             await mgr?.stop()
         }
@@ -372,14 +374,15 @@ final class ClaudeUsageModel: ObservableObject {
                 }
             }
         )
-        // Explicit refresh request: the no-CLI banner's "Enable Web API mode" flips
-        // the pref then posts this so runway returns promptly instead of waiting for
-        // the next poll (P4 finding-1 fix). Registered on NotificationCenter.default.
+        // Fallback toggles request an automatic refresh. Only the actual Retry
+        // button can authorize one more request with a rejected OAuth token.
         if refreshRequestObserver == nil {
             refreshRequestObserver = NotificationCenter.default.addObserver(
                 forName: .claudeUsageRefreshRequested, object: nil, queue: .main
             ) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.refreshNow() }
+                Task { @MainActor [weak self] in
+                    await self?.sourceManager?.refreshNow(userInitiated: false)
+                }
             }
         }
         credentialChangeObserver = NotificationCenter.default.addObserver(
@@ -460,7 +463,9 @@ final class ClaudeUsageModel: ObservableObject {
             claudeUsageEnabled: UserDefaults.standard.bool(forKey: PreferencesKey.claudeUsageEnabled),
             onACPower: Self.onACPower()
         ) else { return }
-        refreshNow()
+        Task { [weak sourceManager] in
+            await sourceManager?.refreshNow(userInitiated: false)
+        }
     }
 
     private static func shouldRefreshOnWake(isRunningTests: Bool,

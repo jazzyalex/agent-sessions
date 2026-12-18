@@ -44,6 +44,7 @@ actor ClaudeDelegatedTokenRefresh {
     }
 
     func attemptRefresh() async -> RefreshResult {
+        guard !Task.isCancelled else { return .noChange }
         guard !AppRuntime.isRunningTests else {
             os_log("ClaudeOAuth: delegated refresh — skipped in test mode", log: log, type: .info)
             return .cliUnavailable
@@ -54,6 +55,7 @@ actor ClaudeDelegatedTokenRefresh {
         }
 
         let prior = await fingerprint.capture()
+        guard !Task.isCancelled else { return .noChange }
 
         let process = Process()
         process.executableURL = binaryURL
@@ -71,7 +73,12 @@ actor ClaudeDelegatedTokenRefresh {
         // Wait up to 15s for the process to exit (0.2s polling)
         let deadline = Date().addingTimeInterval(15)
         while process.isRunning && Date() < deadline {
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 200_000_000)
+            } catch {
+                if process.isRunning { process.terminate() }
+                return .noChange
+            }
         }
         if process.isRunning {
             process.terminate()
@@ -81,7 +88,11 @@ actor ClaudeDelegatedTokenRefresh {
 
         // Poll for fingerprint change — 5 attempts × 2s = 10s window
         for _ in 0..<5 {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+            } catch {
+                return .noChange
+            }
             if await fingerprint.hasChanged(since: prior) {
                 os_log("ClaudeOAuth: delegated refresh — credential change detected", log: log, type: .info)
                 return .refreshed
