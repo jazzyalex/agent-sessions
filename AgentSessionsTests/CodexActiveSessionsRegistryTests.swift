@@ -1528,6 +1528,20 @@ final class CodexActiveSessionsRegistryTests: XCTestCase {
         XCTAssertFalse(ids.contains("hashed-path-id"))
     }
 
+    func testLiveSessionIDCandidates_usesOpenCodeRowIDAndPreservesLegacyFilenameFallback() {
+        let cases = [
+            (path: "/tmp/custom-opencode/opencode.db", expected: ["ses_live"]),
+            (path: "opencode.db", expected: ["ses_live"]),
+            (path: "/tmp/custom-opencode/storage/session/ses_legacy.json", expected: ["ses_live", "legacy"])
+        ]
+        for testCase in cases {
+            let session = Session(id: "ses_live", source: .opencode, startTime: nil, endTime: nil,
+                                  model: nil, filePath: testCase.path, eventCount: 0, events: [])
+            XCTAssertEqual(CodexActiveSessionsModel.liveSessionIDCandidates(for: session),
+                           testCase.expected, testCase.path)
+        }
+    }
+
     func testNormalizePath_trimsAndStandardizesPath() {
         let path = "  ~/tmp/./sessions/../rollout.jsonl  "
         let normalized = CodexActiveSessionsModel.normalizePath(path)

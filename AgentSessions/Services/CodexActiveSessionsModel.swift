@@ -940,7 +940,10 @@ final class CodexActiveSessionsModel {
             appendUnique(extractSessionID(fromLogPath: session.filePath, source: .claude))
         case .opencode:
             appendUnique(session.id)
-            appendUnique(extractSessionID(fromLogPath: session.filePath, source: .opencode))
+            // SQLite rows share opencode.db; only legacy session filenames add an ID.
+            if session.filePath != "opencode.db", !session.filePath.hasSuffix("/opencode.db") {
+                appendUnique(extractSessionID(fromLogPath: session.filePath, source: .opencode))
+            }
         default:
             appendUnique(session.id)
         }

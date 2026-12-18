@@ -569,6 +569,7 @@ final class SearchCoordinator: ObservableObject, @unchecked Sendable {
         var row = Session(id: id ?? session.id, source: session.source, startTime: session.startTime,
             endTime: session.endTime, model: session.model, filePath: path ?? session.filePath,
             fileSizeBytes: session.fileSizeBytes, eventCount: session.eventCount, events: [],
+            storedMessageCount: session.storedMessageCount,
             cwd: parsedMetadata ? session.cwd : session.lightweightCwd, repoName: parsedMetadata ? session.repoName : session.lightweightRepoName,
             lightweightTitle: title ?? session.listTitle, lightweightCommands: parsedMetadata ? session.events.filter { $0.kind == .tool_call }.count : session.lightweightCommands,
             isHousekeeping: session.isHousekeeping, codexInternalSessionIDHint: parsedMetadata ? session.codexInternalSessionID : session.codexInternalSessionIDHint,

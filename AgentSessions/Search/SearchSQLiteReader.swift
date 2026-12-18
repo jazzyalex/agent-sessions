@@ -18,8 +18,13 @@ final class SearchSQLiteReader {
         resolvedPath = sourceURL.resolvingSymlinksInPath().path
         physicalIdentity = SessionFileStat.precise(from: sourceURL)?.fingerprint
         var handle: OpaquePointer?
-        guard sqlite3_open_v2(session.filePath, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let handle else { sqlite3_close(handle); throw SearchSourceScanner.Failure.unsupported }
+        if session.source == .opencode {
+            handle = OpenCodeSqliteReader.openSessionDatabase(at: sourceURL, sessionID: session.id)
+        } else if sqlite3_open_v2(session.filePath, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) != SQLITE_OK {
+            sqlite3_close(handle)
+            throw SearchSourceScanner.Failure.unsupported
+        }
+        guard let handle else { throw SearchSourceScanner.Failure.unsupported }
         db = handle
         sqlite3_limit(db, SQLITE_LIMIT_LENGTH, Int32(SearchSourceScanner.recordBytes))
         sqlite3_busy_timeout(db, 1000)

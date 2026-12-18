@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 import SQLite3
 @testable import AgentSessions
 
@@ -84,6 +85,152 @@ final class OpenCodeV2StoreTests: XCTestCase {
     }
 
     // MARK: - Transcript
+
+    func testStoredMessageCountsSurviveTranscriptLoading() throws {
+        try createV1Tables()
+        try createV2Tables()
+        try insertV1OnlySession()
+        try insertNativeV2Session()
+        try exec("""
+        INSERT INTO part VALUES ('prt_extra', 'msg_v1_only', 'ses_v1_only', 501, 501,
+            '{"type":"text","text":"second part of the same message"}');
+        """)
+
+        let listed = OpenCodeSqliteReader.listSessions(customRoot: dbURL.path)
+        for (id, expectedCount) in [("ses_v1_only", 1), ("ses_native", 4)] {
+            let lightweight = try XCTUnwrap(listed.first { $0.id == id })
+            let loaded = try XCTUnwrap(OpenCodeSqliteReader.loadFullSession(customRoot: dbURL.path, sessionID: id))
+
+            XCTAssertGreaterThan(loaded.nonMetaCount, expectedCount, "the fixture must expand messages into more events")
+            XCTAssertEqual(lightweight.messageCount, expectedCount)
+            XCTAssertEqual(loaded.messageCount, expectedCount)
+            XCTAssertEqual(SearchCoordinator.searchRow(loaded).messageCount, expectedCount)
+            let revision = SearchIngestService.contentRevision(for: lightweight)
+            XCTAssertEqual(SearchIngestService.contentRevision(for: loaded), revision)
+            XCTAssertTrue(SearchIngestService.contentRevision(revision, matches: loaded))
+            XCTAssertFalse(SearchIngestService.contentRevision(
+                .init(updatedMillis: revision.updatedMillis, extent: revision.extent + 1), matches: loaded
+            ))
+            XCTAssertEqual(UnifiedSessionIndexer.SessionListFingerprint(sessions: [lightweight]),
+                           UnifiedSessionIndexer.SessionListFingerprint(sessions: [loaded]))
+        }
+    }
+
+    @MainActor
+    func testPinnedHydratedOpenCodeSessionKeepsStoredCountWhenUpstreamIsMissing() async throws {
+        try createV1Tables()
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        try exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;", using: writer)
+        let checkpointedDB = try Data(contentsOf: dbURL)
+        try createV2Tables(using: writer)
+        try insertNativeV2Session(using: writer)
+        let loaded = try XCTUnwrap(OpenCodeSqliteReader.loadFullSession(customRoot: dbURL.path, sessionID: "ses_native"))
+        XCTAssertGreaterThan(loaded.eventCount, loaded.messageCount)
+
+        let previousProvider = SessionArchiveManagerTestHooks.applicationSupportDirectoryProvider
+        let support = directory.appendingPathComponent("AppSupport", isDirectory: true)
+        SessionArchiveManagerTestHooks.applicationSupportDirectoryProvider = { support }
+        let defaultsKey = StarredSessionsStore.defaultsKey
+        let priorStars = UserDefaults.standard.object(forKey: defaultsKey)
+        let rootKey = PreferencesKey.Paths.opencodeSessionsRootOverride
+        let priorRoot = UserDefaults.standard.object(forKey: rootKey)
+        UserDefaults.standard.set(dbURL.path, forKey: rootKey)
+        defer {
+            UserDefaults.standard.set(priorRoot, forKey: rootKey)
+            SessionArchiveManagerTestHooks.applicationSupportDirectoryProvider = previousProvider
+            UserDefaults.standard.set(priorStars, forKey: defaultsKey)
+        }
+
+        var stars = StarredSessionsStore()
+        stars.setStarred(true, id: loaded.id, source: .opencode)
+        let manager = SessionArchiveManager.shared
+        manager.pinSessionForTesting(loaded)
+        let pinned = try XCTUnwrap(manager.archiveInfoForTesting(source: .opencode, id: loaded.id))
+        XCTAssertNil(pinned.lastError)
+        XCTAssertEqual(pinned.estimatedStoredMessageCount, 4)
+
+        try exec("""
+        INSERT INTO session_message VALUES
+            ('msg_later', 'ses_native', 'user', 6, 10000, 10000, '{"text":"after pin"}');
+        UPDATE session_v2 SET time_updated = 10000 WHERE id = 'ses_native';
+        """, using: writer)
+        XCTAssertEqual(try Data(contentsOf: dbURL), checkpointedDB, "the V2 session and its updates are still in the WAL")
+        manager.syncSessionForTesting(loaded)
+        let synced = try XCTUnwrap(manager.archiveInfoForTesting(source: .opencode, id: loaded.id))
+        let archiveLog = support.appendingPathComponent("AgentSessions/Archives/archive.log")
+        XCTAssertNil(synced.lastError, (try? String(contentsOf: archiveLog, encoding: .utf8)) ?? "")
+        XCTAssertEqual(synced.estimatedStoredMessageCount, 5)
+        XCTAssertEqual(synced.endTime, Date(timeIntervalSince1970: 10))
+
+        try exec("DELETE FROM session_v2 WHERE id = 'ses_native';", using: writer)
+        manager.syncSessionForTesting(loaded)
+        XCTAssertEqual(manager.archiveInfoForTesting(source: .opencode, id: loaded.id)?.upstreamMissing, true)
+        XCTAssertEqual(sqlite3_close(writer), SQLITE_OK)
+        writer = nil
+        try FileManager.default.moveItem(at: dbURL, to: directory.appendingPathComponent("saved-upstream.db"))
+        manager.syncSessionForTesting(loaded)
+        let fallback = try XCTUnwrap(manager.mergePinnedArchiveFallbacks(into: [], source: .opencode)
+            .first(where: { $0.id == loaded.id }))
+        XCTAssertTrue(fallback.events.isEmpty)
+        XCTAssertEqual(fallback.eventCount, loaded.eventCount)
+        XCTAssertEqual(fallback.messageCount, 5)
+
+        let indexer = OpenCodeSessionIndexer()
+        indexer.refresh()
+        for _ in 0..<200 where indexer.isIndexing {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(indexer.allSessions.first(where: { $0.id == loaded.id })?.filePath, fallback.filePath)
+        indexer.reloadSession(id: loaded.id, force: true)
+        for _ in 0..<200 where indexer.allSessions.first?.events.isEmpty != false {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let reloaded = try XCTUnwrap(indexer.allSessions.first(where: { $0.id == loaded.id }))
+        XCTAssertFalse(reloaded.events.isEmpty)
+        XCTAssertEqual(reloaded.messageCount, 5)
+
+        let archiveDB = URL(fileURLWithPath: fallback.filePath)
+        XCTAssertNoThrow(try SearchSQLiteReader(session: fallback))
+        let movedDB = directory.appendingPathComponent("original-archive.db")
+        try FileManager.default.moveItem(at: archiveDB, to: movedDB)
+        try FileManager.default.createSymbolicLink(at: archiveDB, withDestinationURL: movedDB)
+        XCTAssertNil(OpenCodeSqliteReader.loadFullSession(customRoot: archiveDB.path, sessionID: fallback.id))
+        XCTAssertThrowsError(try SearchSQLiteReader(session: fallback))
+        try FileManager.default.moveItem(at: archiveDB, to: directory.appendingPathComponent("archive-link"))
+        try FileManager.default.moveItem(at: movedDB, to: archiveDB)
+
+        // Simulate a legacy archive with a matching manifest but with its selected
+        // session still in the lost upstream WAL at the time the copy was made.
+        try checkpointedDB.write(to: archiveDB, options: .atomic)
+        let legacyManifest = SessionArchiveManifest(entries: [
+            .init(relativePath: "opencode.db", sizeBytes: Int64(checkpointedDB.count),
+                  mtimeSeconds: 0, sha256: SHA256.hash(data: checkpointedDB).map { String(format: "%02x", $0) }.joined())
+        ])
+        let manifestURL = archiveDB.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("manifest.json")
+        try JSONEncoder().encode(legacyManifest).write(to: manifestURL, options: .atomic)
+        XCTAssertTrue(manager.mergePinnedArchiveFallbacks(into: [], source: .opencode).isEmpty)
+
+        let pinsKey = PreferencesKey.Archives.starPinsSessions
+        let priorPins = UserDefaults.standard.object(forKey: pinsKey)
+        defer { UserDefaults.standard.set(priorPins, forKey: pinsKey) }
+        UserDefaults.standard.set(false, forKey: pinsKey)
+        manager.syncPinnedSessionsNow()
+        for _ in 0..<200 where manager.info(source: .opencode, id: loaded.id)?.status != .error {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(manager.info(source: .opencode, id: loaded.id)?.status, .error)
+        XCTAssertNotNil(manager.info(source: .opencode, id: loaded.id)?.lastError)
+        XCTAssertEqual(manager.archiveInfoForTesting(source: .opencode, id: loaded.id)?.status, .final)
+
+        manager.syncSessionForTesting(loaded)
+        let legacy = try XCTUnwrap(manager.archiveInfoForTesting(source: .opencode, id: loaded.id))
+        XCTAssertEqual(legacy.status, .error)
+        XCTAssertNotNil(legacy.lastError)
+        XCTAssertEqual(try Data(contentsOf: archiveDB), checkpointedDB)
+    }
 
     func testFullSessionBuildsTranscriptFromSessionMessageRows() throws {
         try createV2Tables()
@@ -731,7 +878,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         """)
     }
 
-    private func createV2Tables() throws {
+    private func createV2Tables(using writer: OpaquePointer? = nil) throws {
         try exec("""
         CREATE TABLE session_v2 (
             id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT, parent_id TEXT,
@@ -746,7 +893,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
             time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
         );
         CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message (session_id, seq);
-        """)
+        """, using: writer)
     }
 
     private func createExternalParts() throws {
@@ -786,12 +933,12 @@ final class OpenCodeV2StoreTests: XCTestCase {
         """)
     }
 
-    private func insertNativeV2Session(title: String = "Native v2 session") throws {
+    private func insertNativeV2Session(title: String = "Native v2 session", using writer: OpaquePointer? = nil) throws {
         let model = #"{"id":"deepseek-v4.1-flash-free","providerID":"opencode","variant":"default"}"#
         try exec("""
         INSERT INTO session_v2 (id, project_id, slug, directory, title, version, model, time_created, time_updated)
         VALUES ('ses_native', 'proj', 'n', '/tmp/v2repo', \(sql(title)), '2.1.1', \(sql(model)), 9000, 9900);
-        """)
+        """, using: writer)
         let rows: [(String, String, Int, Int, String)] = [
             ("msg_native_sys", "system", 0, 9000,
              #"{"time":{"created":9000},"text":"The available tools have changed.","description":"tools changed"}"#),
@@ -809,7 +956,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         for (id, type, seq, created, data) in rows {
             try exec("""
             INSERT INTO session_message VALUES (\(sql(id)), 'ses_native', \(sql(type)), \(seq), \(created), \(created), \(sql(data)));
-            """)
+            """, using: writer)
         }
     }
 
@@ -817,13 +964,13 @@ final class OpenCodeV2StoreTests: XCTestCase {
         "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
     }
 
-    private func exec(_ statement: String) throws {
-        var db: OpaquePointer?
-        guard sqlite3_open(dbURL.path, &db) == SQLITE_OK else {
+    private func exec(_ statement: String, using writer: OpaquePointer? = nil) throws {
+        var db = writer
+        if writer == nil, sqlite3_open(dbURL.path, &db) != SQLITE_OK {
             sqlite3_close(db)
             throw NSError(domain: "OpenCodeV2Fixture", code: 1)
         }
-        defer { sqlite3_close(db) }
+        defer { if writer == nil { sqlite3_close(db) } }
         var error: UnsafeMutablePointer<Int8>?
         guard sqlite3_exec(db, statement, nil, nil, &error) == SQLITE_OK else {
             let message = error.map { String(cString: $0) } ?? "unknown SQLite error"

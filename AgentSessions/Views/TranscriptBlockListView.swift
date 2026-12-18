@@ -387,6 +387,7 @@ struct TranscriptBlockListView: NSViewRepresentable {
             fontSize: fontSize,
             source: session.source,
             sessionID: session.id,
+            isPartiallyHydrated: session.isPartiallyHydrated,
             configurationChanges: configurationChanges,
             imagesByBlockIndex: inlineImagesEnabled ? imagesByBlockIndex : [:],
             inlineImagesEnabled: inlineImagesEnabled,
@@ -824,6 +825,8 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     private var loadOlderDebounceToken: Int = 0
     /// Full block stream last handed to `apply`, retained so scroll-driven
     /// widening can re-slice without waiting for the next SwiftUI update pass.
+    private var isPartiallyHydrated = false
+    private var selectsEntireTranscript = false
     private var allBlocksCache: [SessionTranscriptBuilder.LogicalBlock] = []
     /// Whole-session tool pairing and status for `allBlocksCache`, from the same
     /// snapshot (Task 6). Keyed by `globalBlockIndex`, like `allBlocksCache`.
@@ -1209,10 +1212,11 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     static func viewportProximity(contentHeight: CGFloat,
                                   viewportHeight: CGFloat,
                                   offset: CGFloat,
-                                  threshold: CGFloat = 48) -> (nearTop: Bool, nearBottom: Bool) {
+                                  threshold: CGFloat = 48,
+                                  loadedLowerBound: Int = 0) -> (nearTop: Bool, nearBottom: Bool) {
         let maxOffset = max(0, contentHeight - viewportHeight)
         let currentOffset = max(0, min(offset, maxOffset))
-        let nearTop = currentOffset <= threshold
+        let nearTop = loadedLowerBound == 0 && currentOffset <= threshold
         let distanceToBottom = max(0, maxOffset - currentOffset)
         let nearBottom = distanceToBottom <= threshold
         return (nearTop, nearBottom)
@@ -1225,7 +1229,8 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         let proximity = Self.viewportProximity(
             contentHeight: contentHeight,
             viewportHeight: visibleRect.height,
-            offset: visibleRect.origin.y)
+            offset: visibleRect.origin.y,
+            loadedLowerBound: loadedBlockRange?.lowerBound ?? 0)
 
         isNearBottom = proximity.nearBottom
         let shouldReportTop = force || lastNearTop != proximity.nearTop
@@ -1290,24 +1295,24 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     // MARK: Load-older on near-top scroll (Task 7)
 
-    /// When the viewport top is within 2 viewport-heights of content top AND the
-    /// window doesn't already cover block 0, schedule a debounced extension.
+    /// Fetch shortly before the reader reaches the top. The initial window
+    /// has a 20% buffer, so opening at the bottom does not request older rows.
+    private var isNearTopForLoadOlder: Bool {
+        guard let visible = scroll?.contentView.bounds, visible.height > 0 else { return false }
+        return visible.minY <= visible.height * 0.1
+    }
+
     private func maybeScheduleLoadOlder() {
         guard FeatureFlags.transcriptWindowNearTopLoadOlder else { return }
         guard !isPrependInFlight else { return }
         guard let range = loadedBlockRange, range.lowerBound > 0 else { return }
-        guard let scroll = scroll else { return }
-
-        let visible = scroll.contentView.bounds
-        // Distance from the current viewport top to the very top of content.
-        let distanceToTop = max(0, visible.origin.y)
-        let threshold = visible.height * 2
-        guard distanceToTop <= threshold else { return }
+        guard isNearTopForLoadOlder else { return }
 
         loadOlderDebounceToken &+= 1
         let token = loadOlderDebounceToken
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            guard let self, self.loadOlderDebounceToken == token else { return }
+            guard let self, self.loadOlderDebounceToken == token,
+                  self.isNearTopForLoadOlder else { return }
             self.performLoadOlder()
         }
     }
@@ -1436,11 +1441,25 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         }
     }
 
-    private func emitRows(from blocks: ArraySlice<SessionTranscriptBuilder.LogicalBlock>) -> [BlockRowModel] {
+    private func matchesActiveRoleFilter(_ block: SessionTranscriptBuilder.LogicalBlock) -> Bool {
+        let index = block.globalBlockIndex
+        if block.kind.isTool || invocationIndex.invocationIDByBlock[index] != nil {
+            return TranscriptToolRows.showsInvocations(activeRoles: activeRoleFilters)
+        }
+        let origin = block.resolvedPresentation(source: source)?.origin
+        guard origin != .placeholder, showsContext || origin?.isHiddenContext != true,
+              let role = TranscriptRoleFilter.governing(block, source: source),
+              activeRoleFilters.contains(role) else { return false }
+        let owner = messageGroups.groupIDByBlock[index] ?? index
+        return !(messageGroups.groupsByID[owner]?.isHidden(by: hiddenNoteBlocks) ?? hiddenNoteBlocks.contains(index))
+    }
+
+    private func emitRows(from blocks: ArraySlice<SessionTranscriptBuilder.LogicalBlock>,
+                          openGroups groupIDs: Set<Int>? = nil) -> [BlockRowModel] {
         Self.rowsWithTelemetry(from: blocks, markers: telemetryMarkers,
                                totalBlockCount: allBlocksCache.count, activeRoles: activeRoleFilters,
                                index: invocationIndex, failedInvocationIDs: failedInvocationIDs,
-                               openGroups: openGroups, openInvocations: openInvocations,
+                               openGroups: groupIDs ?? openGroups, openInvocations: openInvocations,
                                rowSummary: { [unowned self] ref in self.rowSummary(for: ref) },
                                showsContext: showsContext, source: source, messageGroups: messageGroups,
                                hiddenNoteBlocks: hiddenNoteBlocks).map { row in
@@ -1505,6 +1524,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
                fontSize: CGFloat,
                source: SessionSource,
                sessionID: String,
+               isPartiallyHydrated: Bool = false,
                configurationChanges: [ConfigurationChange] = [],
                imagesByBlockIndex: [Int: [InlineSessionImage]] = [:],
                inlineImagesEnabled: Bool = false,
@@ -1523,6 +1543,8 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
                preparedPresentation: TranscriptDerivedState.PresentationBundle? = nil,
                turnIndex: TranscriptTurnIndex = .empty) -> Bool {
         guard let table else { return false }
+        if isPartiallyHydrated && selectsEntireTranscript { clearCrossBlockSelection() }
+        self.isPartiallyHydrated = isPartiallyHydrated
 
         if let shared = sharedToolInvocationCache, shared !== toolInvocationCache {
             toolInvocationCache = shared
@@ -1538,6 +1560,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         let sourceChanged = source != self.source
         self.fontSize = fontSize
         self.source = source
+        let roleFiltersChanged = self.activeRoleFilters != activeRoleFilters
         self.activeRoleFilters = activeRoleFilters
 
         // Session switch: all per-row expansion state is keyed by
@@ -1735,7 +1758,8 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         // block — that keeps prepended history loaded while still following the
         // tail. Only a nil window (first apply / post-session-switch) seeds fresh
         // from the tail.
-        if loadedBlockRange == nil {
+        let isOpeningWindow = loadedBlockRange == nil
+        if isOpeningWindow {
             loadedBlockRange = Self.tailWindowRange(totalBlocks: totalBlockCount)
         } else if totalBlockCount != self.totalBlockCount {
             loadedBlockRange = Self.extendedTailRange(existing: loadedBlockRange,
@@ -1743,15 +1767,32 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         }
         self.totalBlockCount = totalBlockCount
 
-        let windowed = Self.slice(allBlocks, to: loadedBlockRange)
-        let newRows = rowsWithTelemetry(from: windowed)
-
         // Font change forces a full re-measure + re-render of bodies. The
         // RenderKey embeds fontBucket so stale entries would already miss, but
         // clear to bound memory (old-size renders are now dead).
         if fontChanged {
             heightCache.removeAll(keepingCapacity: true)
             renderedBodyCache.removeAll()
+        }
+
+        var newRows = rowsWithTelemetry(from: Self.slice(allBlocks, to: loadedBlockRange))
+        if isOpeningWindow, FeatureFlags.transcriptWindowedBuild, let range = loadedBlockRange,
+           let lower = openingWindowLowerBound(rows: newRows, in: range), lower > range.lowerBound {
+            loadedBlockRange = lower...range.upperBound
+            newRows = rowsWithTelemetry(from: Self.slice(allBlocks, to: loadedBlockRange))
+        }
+
+        // A narrowed tail can contain no rows for the selected roles even
+        // though older matches exist. Show the newest such match on open or
+        // when the user changes filters.
+        if (isOpeningWindow || roleFiltersChanged), let range = loadedBlockRange, range.lowerBound > 0,
+           !activeRoleFilters.isEmpty, activeRoleFilters.count < TranscriptRoleFilter.allCases.count,
+           !newRows.contains(where: {
+               $0.isToolRow || TranscriptRoleFilter.governing($0.primaryBlock, source: source) != nil
+           }),
+           let match = allBlocks[..<range.lowerBound].last(where: matchesActiveRoleFilter) {
+            loadedBlockRange = match.globalBlockIndex...range.upperBound
+            newRows = rowsWithTelemetry(from: Self.slice(allBlocks, to: loadedBlockRange))
         }
 
         // Follow-tail stickiness. Refresh the sticky flag from a live measurement
@@ -1829,7 +1870,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         case .wholesale:
             // Wholesale reorder/replacement invalidates every selection ordinal.
             clearCrossBlockSelection()
-            let anchor = captureScrollAnchor()
+            let anchor = sticky ? nil : captureScrollAnchor()
             rows = newRows
             table.reloadData()
             if sticky {
@@ -1894,6 +1935,30 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     // MARK: Window helpers
 
+    /// Find a tail that fills the viewport plus a small scroll buffer. Use the same
+    /// cached measurements AppKit will ask for, but don't start rendering expanded
+    /// tool bodies just to size the window; their first action line is a lower bound.
+    private func openingWindowLowerBound(rows: [BlockRowModel], in range: ClosedRange<Int>) -> Int? {
+        guard let viewport = scroll?.contentView.bounds, viewport.height > 0 else { return nil }
+        let width = currentBodyWidth()
+        guard width > 1 else { return nil }
+
+        let targetHeight = viewport.height * 1.2
+        var coveredHeight: CGFloat = 0
+        for row in rows.reversed() {
+            if coveredHeight < targetHeight {
+                let gaps = Self.rowGaps(for: row)
+                let cardHeight = row.isToolRow ? ToolRowMetrics.lineHeight : measuredHeight(for: row, width: width)
+                coveredHeight += cardHeight + gaps.top + gaps.bottom
+            }
+            // End at a message boundary so we don't cut through a tool group.
+            if coveredHeight >= targetHeight, !row.isToolRow, range.contains(row.anchorBlockIndex) {
+                return row.anchorBlockIndex
+            }
+        }
+        return nil
+    }
+
     private static func tailWindowRange(totalBlocks: Int) -> ClosedRange<Int>? {
         guard totalBlocks > 0 else { return nil }
         guard FeatureFlags.transcriptWindowedBuild,
@@ -1903,13 +1968,13 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         // lastWindow is never empty for totalBlocks > 0 (TranscriptWindow contract),
         // so no isEmpty guard is needed here.
         let window = TranscriptWindow.lastWindow(totalBlocks: totalBlocks,
-                                                 blockTarget: FeatureFlags.transcriptWindowBlockTarget)
+                                                  blockTarget: FeatureFlags.transcriptWindowBlockTarget)
         return window.lowerBlock...window.upperBlock
     }
 
     /// On a live append, keep whatever lower bound the user has scroll-widened to
     /// and just extend the upper bound to the new last block. This preserves
-    /// prepended history instead of collapsing back to the last-400 tail window
+    /// prepended history instead of collapsing back to the initial tail window
     /// (which would force a wholesale reload and lose the reader's context).
     /// Pure so it can be reasoned about / tested.
     static func extendedTailRange(existing: ClosedRange<Int>?,
@@ -2937,19 +3002,25 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     private func carryOpenState(to header: ToolGroupHeaderModel) -> Bool {
         // A group id is its first invocation's id, so an older key of this
         // group is one of its (non-first) invocation ids.
-        let olderKeys = header.invocationIDs.filter { $0 != header.groupID && knownGroupIDs.contains($0) }
-        let open: Bool
-        if olderKeys.isEmpty {
-            // A new group opens unless the user already closed a group holding its invocations.
-            open = !header.invocationIDs.contains(where: userToggledGroupMembers.contains)
-        } else {
-            open = olderKeys.contains(where: openGroups.contains)
-            for key in olderKeys {
-                openGroups.remove(key)
-                if autoOpenedGroupsByFind.remove(key) != nil { autoOpenedGroupsByFind.insert(header.groupID) }
-            }
+        let olderKeys = priorGroupKeys(for: header)
+        let open = shouldOpenGroup(header, priorKeys: olderKeys)
+        for key in olderKeys {
+            openGroups.remove(key)
+            if autoOpenedGroupsByFind.remove(key) != nil { autoOpenedGroupsByFind.insert(header.groupID) }
         }
         return open && openGroups.insert(header.groupID).inserted
+    }
+
+    private func priorGroupKeys(for header: ToolGroupHeaderModel) -> [Int] {
+        header.invocationIDs.filter { $0 != header.groupID && knownGroupIDs.contains($0) }
+    }
+
+    private func shouldOpenGroup(_ header: ToolGroupHeaderModel, priorKeys: [Int]) -> Bool {
+        // A new group opens unless the user closed a group holding its invocations.
+        if priorKeys.isEmpty {
+            return !header.invocationIDs.contains(where: userToggledGroupMembers.contains)
+        }
+        return priorKeys.contains(where: openGroups.contains)
     }
 
     // MARK: Toggles
@@ -3886,7 +3957,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         // first-prompt retry can't fire after this newer intent settles.
         pendingFirstPromptJump = false
 
-        if isSnapshotComputing {
+        if isSnapshotComputing || isPartiallyHydrated {
             pendingFirstPromptJump = true
             return
         }
@@ -3899,7 +3970,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     private func retryPendingFirstPromptJump(userBlockIndices: [Int],
                                              preambleUserBlockIndexes: Set<Int>,
                                              isSnapshotComputing: Bool) {
-        guard !isSnapshotComputing else { return }
+        guard !isSnapshotComputing, !isPartiallyHydrated else { return }
         pendingFirstPromptJump = false
         guard let target = Self.firstPromptBlockIndex(userBlockIndices: userBlockIndices,
                                                        preambleUserBlockIndexes: preambleUserBlockIndexes) else { return }
@@ -4991,13 +5062,14 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     /// True while a cross-block (multi-card) selection owns the highlight —
     /// the seam `SelectableBlockTextView.copy/selectAll` use to decide between
     /// delegating here vs native NSTextView behavior. Cheap: two nil checks.
-    var isCrossBlockSelectionActive: Bool { selection.isActive }
+    var isCrossBlockSelectionActive: Bool { selectsEntireTranscript || selection.isActive }
 
     /// Clear the cross-block selection and repaint every visible row to native.
     /// Called on ANY rows-array change (session switch, prepend, wholesale
     /// reload, collapse toggle changing text) — the locked simplest-correct rule.
     func clearCrossBlockSelection() {
-        guard selection.isActive || crossBlockDragActive else { return }
+        guard isCrossBlockSelectionActive || crossBlockDragActive else { return }
+        selectsEntireTranscript = false
         selection.clear()
         crossBlockDragActive = false
         stopAutoScroll()
@@ -5029,6 +5101,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     /// current point as focus; subsequent calls just extend the focus.
     func beginOrExtendCrossBlockDrag(originOrdinal: Int, anchorOffset: Int, event: NSEvent) {
         guard table != nil else { return }
+        if selectsEntireTranscript { clearCrossBlockSelection() }
         refreshExcludedOrdinals()
 
         if !crossBlockDragActive {
@@ -5203,10 +5276,48 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     // MARK: Copy / Select-all (responder chain)
 
-    /// Assemble the currently-selected text across loaded rows, honoring the
-    /// exclusion set (collapsed tool cards / meta). Only LOADED rows are walked —
-    /// never the full derived stream — so ⌘A+⌘C on a windowed monster stays cheap.
+    /// Resolve open state against the full group keys without changing the table's state.
+    private func rowsForWholeTranscriptCopy() -> [BlockRowModel] {
+        let blocks = allBlocksCache[...]
+        let closedRows = emitRows(from: blocks, openGroups: [])
+        var displayedGroupState: [Int: Bool] = [:]
+        for row in rows {
+            guard case .toolGroupHeader(let header) = row.content else { continue }
+            for id in header.invocationIDs {
+                displayedGroupState[id] = openGroups.contains(header.groupID)
+            }
+        }
+        let expanded = Set(closedRows.compactMap { row -> Int? in
+            guard case .toolGroupHeader(let header) = row.content else { return nil }
+            let displayedStates = header.invocationIDs.compactMap { displayedGroupState[$0] }
+            let isOpen: Bool
+            if !displayedStates.isEmpty {
+                isOpen = displayedStates.contains(true)
+            } else if knownGroupIDs.contains(header.groupID) {
+                isOpen = openGroups.contains(header.groupID)
+            } else {
+                isOpen = shouldOpenGroup(header, priorKeys: priorGroupKeys(for: header))
+            }
+            return isOpen ? header.groupID : nil
+        })
+        return expanded.isEmpty ? closedRows : emitRows(from: blocks, openGroups: expanded)
+    }
+
+    /// Copy the full filtered stream after Select All without adding rows to the table.
     func assembleSelectedText() -> String {
+        if selectsEntireTranscript {
+            return rowsForWholeTranscriptCopy().compactMap { row -> String? in
+                guard !isExcludedFromSelection(row) else { return nil }
+                let text: String
+                if row.isToolRow {
+                    let range = NSRange(location: 0, length: cellSelectionLength(of: row))
+                    text = toolCopyText(row: row, range: range) ?? ""
+                } else {
+                    text = renderedSelectableText(for: row)
+                }
+                return text.isEmpty ? nil : text
+            }.joined(separator: "\n\n")
+        }
         refreshExcludedOrdinals()
         // Only rows inside the selection span need their text (lengths and substrings).
         let span = selection.normalizedEndpoints
@@ -5227,6 +5338,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
 
     /// Sets the cross-block selection endpoints directly (test seam for a finished drag).
     func setCrossBlockSelection(anchor: (ordinal: Int, offset: Int), focus: (ordinal: Int, offset: Int)) {
+        selectsEntireTranscript = false
         refreshExcludedOrdinals()
         selection.begin(at: .init(blockOrdinal: anchor.ordinal, utf16Offset: anchor.offset))
         selection.extend(to: .init(blockOrdinal: focus.ordinal, utf16Offset: focus.offset))
@@ -5242,8 +5354,10 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         pb.setString(text, forType: .string)
     }
 
-    /// ⌘A selects every loaded block: anchor (0,0) → focus (last, fullLength).
+    /// ⌘A selects every selectable row in the filtered transcript.
     @objc func selectAll(_ sender: Any?) {
+        guard !isPartiallyHydrated, !allBlocksCache.isEmpty else { return }
+        selectsEntireTranscript = true
         guard !rows.isEmpty else { return }
         refreshExcludedOrdinals()
         let lastOrdinal = rows.count - 1
@@ -5261,6 +5375,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
     /// span is the right O(span) gate; the rare false-positive (span covers
     /// only empty-bodied rows) merely enables a Copy that then no-ops.
     private func hasCopyableSelection() -> Bool {
+        if selectsEntireTranscript { return true }
         guard selection.isActive, let (lo, hi) = selection.normalizedEndpoints else { return false }
         let lower = max(0, lo.blockOrdinal)
         let upper = min(hi.blockOrdinal, rows.count - 1)
@@ -5282,7 +5397,7 @@ final class BlockTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         case #selector(copy(_:)):
             return hasCopyableSelection()
         case #selector(selectAll(_:)):
-            return !rows.isEmpty
+            return !isPartiallyHydrated && !allBlocksCache.isEmpty
         default:
             return true
         }

@@ -1672,21 +1672,16 @@ final class UnifiedSessionIndexer: ObservableObject {
                                       snapshot: DirectorySignatureSnapshot,
                                       lastSnapshot: inout DirectorySignatureSnapshot?) {
         if snapshot != lastSnapshot {
+            let lostOpenCodeStore = source == .opencode && (lastSnapshot?.fileCount ?? 0) > 0
             lastSnapshot = snapshot
-            if snapshot.fileCount > 0 {
-                if self.shouldTriggerMonitorRefresh(source: source, now: Date()) {
-                    self.pendingMonitorRefreshSnapshotBySource[source] = snapshot
-                    self.requestProviderRefresh(source: source, reason: "directory-snapshot-delta", trigger: .monitor)
-                } else {
-                    self.pendingMonitorRefreshSnapshotBySource[source] = snapshot
-                }
-            } else {
-                self.pendingMonitorRefreshSnapshotBySource[source] = nil
-            }
-        } else if self.pendingMonitorRefreshSnapshotBySource[source] != nil {
-            if self.shouldTriggerMonitorRefresh(source: source, now: Date()) {
-                self.requestProviderRefresh(source: source, reason: "directory-snapshot-delta", trigger: .monitor)
-            }
+            // A disappearing OpenCode store must refresh the list to publish pinned copies.
+            // Skip an initial empty scan so startup doesn't refresh an absent provider.
+            self.pendingMonitorRefreshSnapshotBySource[source] =
+                snapshot.fileCount > 0 || lostOpenCodeStore ? snapshot : nil
+        }
+        if self.pendingMonitorRefreshSnapshotBySource[source] != nil,
+           self.shouldTriggerMonitorRefresh(source: source, now: Date()) {
+            self.requestProviderRefresh(source: source, reason: "directory-snapshot-delta", trigger: .monitor)
         }
     }
 
@@ -1709,7 +1704,7 @@ final class UnifiedSessionIndexer: ObservableObject {
             guard let self,
                   !TranscriptScrollSignal.shared.isScrolling,
                   AgentEnablement.isEnabled(source) else { return }
-            self.kickSearchIngest(source: source)
+            self.kickSearchIngest(source: source, retryOnly: true)
         }
     }
 
@@ -2236,7 +2231,7 @@ final class UnifiedSessionIndexer: ObservableObject {
             }
         }
 
-        let launchedTrigger = await MainActor.run { [weak self] () -> IndexRefreshTrigger? in
+        let launch = await MainActor.run { [weak self] () -> (trigger: IndexRefreshTrigger, observedChange: Bool)? in
             guard let self else { return nil }
             guard self.providerRefreshCoordinator.owns(source: source, lease: lease) else { return nil }
             guard self.shouldRefreshSource(source) else { return nil }
@@ -2264,7 +2259,7 @@ final class UnifiedSessionIndexer: ObservableObject {
             guard let launchedTrigger = self.providerRefreshCoordinator.beginProviderLaunch(source: source, lease: lease) else {
                 return nil
             }
-            self.pendingMonitorRefreshSnapshotBySource[source] = nil
+            let observedChange = self.pendingMonitorRefreshSnapshotBySource.removeValue(forKey: source) != nil
             let mode = self.refreshMode(for: source, trigger: launchedTrigger)
             let executionProfile = self.refreshExecutionProfile(for: source, trigger: launchedTrigger)
             switch launchedTrigger {
@@ -2277,9 +2272,10 @@ final class UnifiedSessionIndexer: ObservableObject {
             }
             LaunchProfiler.log("Unified.refresh[\(source.rawValue)]: trigger (\(reason), mode=\(mode), trigger=\(launchedTrigger.rawValue))")
             self.triggerRefresh(for: source, mode: mode, trigger: launchedTrigger, executionProfile: executionProfile)
-            return launchedTrigger
+            return (launchedTrigger, observedChange)
         }
-        guard let launchedTrigger else { return }
+        guard let launch else { return }
+        let launchedTrigger = launch.trigger
 
         let fingerprintBeforeWait: SessionListFingerprint? = await MainActor.run { [weak self] in
             self?.currentSearchIngestFingerprint(for: source)
@@ -2300,19 +2296,18 @@ final class UnifiedSessionIndexer: ObservableObject {
         // source). Kick the search-corpus backfill/incremental ingest for it now — strictly
         // after, never blocking the refresh above. Single-flight + coalesced per source.
         //
-        // Always-kick triggers (manual/launch/cleanup) bypass the no-change gate below:
-        // a manual refresh/relaunch/full rebuild must never silently skip the corpus
-        // pass. `.monitor`/`.providerEnabled` are the steady-state background kicks this
-        // gate targets — for those, compare the discovered session list's cheap
-        // fingerprint (already published by the refresh, no extra I/O) captured just
-        // before vs. just after the wait loop above: identical means this refresh found
-        // nothing new/changed for the source, so there is nothing for search-ingest to do.
+        // A directory change can leave the session-list fingerprint unchanged (for
+        // example, a same-size rewrite of an older rollout). Always ingest after an
+        // observed directory change, a manual refresh, launch, or cleanup. Background
+        // refreshes without directory evidence can use the published list fingerprint
+        // to skip a redundant pass.
         let stillOwnsBeforeIngest = await MainActor.run {
             providerRefreshCoordinator.owns(source: source, lease: lease)
         }
         guard stillOwnsBeforeIngest else { return }
-        let alwaysKick = launchedTrigger == .manual || launchedTrigger == .launch || launchedTrigger == .cleanup
+        let alwaysKick = launch.observedChange || launchedTrigger == .manual || launchedTrigger == .launch || launchedTrigger == .cleanup
         var shouldKickSearchIngest = true
+        var retryOnly = false
         if !alwaysKick {
             let fingerprintAfterWait: SessionListFingerprint? = await MainActor.run { [weak self] in
                 self?.currentSearchIngestFingerprint(for: source)
@@ -2320,6 +2315,7 @@ final class UnifiedSessionIndexer: ObservableObject {
             if let before = fingerprintBeforeWait, let after = fingerprintAfterWait, before == after {
                 let retryIsDue = await searchIngestService?.retryIsDue(for: source) ?? false
                 shouldKickSearchIngest = retryIsDue
+                retryOnly = retryIsDue
             }
         }
         if !shouldKickSearchIngest {
@@ -2337,7 +2333,7 @@ final class UnifiedSessionIndexer: ObservableObject {
             }
         }
         if shouldKickSearchIngest {
-            kickSearchIngest(source: source)
+            kickSearchIngest(source: source, retryOnly: retryOnly)
         }
 
         await MainActor.run { [weak self] in
@@ -2383,9 +2379,9 @@ final class UnifiedSessionIndexer: ObservableObject {
 
     /// Fires after a source's refresh completes (launch backfill or delta). Single-flight
     /// per source via `searchIngestCoordinator`: if that source's ingest is already
-    /// running, this request coalesces into one pending re-run rather than starting a
-    /// second overlapping ingest or being dropped.
-    private func kickSearchIngest(source: SessionSource) {
+    /// running, provider updates coalesce into one follow-up. Idle retries
+    /// leave the reserved or running pass in charge of determining retry state.
+    private func kickSearchIngest(source: SessionSource, retryOnly: Bool = false) {
         guard let service = searchIngestService else { return }
         let coordinator = searchIngestCoordinator
         let providerHandle = handle(source)
@@ -2395,11 +2391,12 @@ final class UnifiedSessionIndexer: ObservableObject {
         // atomically decides whether to start and installs only the winning task; if deinit's
         // `cancelAll()` reaches it first, the request is rejected after teardown.
         Task {
-            await coordinator.requestTracked(source: source) {
+            await coordinator.requestTracked(source: source, onlyIfIdle: retryOnly) {
                 await Self.runSearchIngestLoop(source: source,
                                                service: service,
                                                coordinator: coordinator,
-                                               providerHandle: providerHandle)
+                                               providerHandle: providerHandle,
+                                               retryOnly: retryOnly)
             }
         }
     }
@@ -2412,22 +2409,31 @@ final class UnifiedSessionIndexer: ObservableObject {
     private static func runSearchIngestLoop(source: SessionSource,
                                             service: SearchIngestService,
                                             coordinator: SearchIngestCoordinatorBox,
-                                            providerHandle: ProviderHandle) async {
-        var runAgain = true
-        while runAgain {
+                                            providerHandle: ProviderHandle,
+                                            retryOnly: Bool) async {
+        // A retry can become obsolete between the monitor's due check and
+        // admission. Recheck before building file references. Any coalesced
+        // follow-up is a real provider update and bypasses this retry gate.
+        var shouldIngest = true
+        if retryOnly { shouldIngest = await service.retryIsDue(for: source) }
+        repeat {
             if Task.isCancelled { break }
-            await performSearchIngestOnce(source: source,
-                                          service: service,
-                                          providerHandle: providerHandle)
-            runAgain = await coordinator.finish(source: source)
-        }
+            if shouldIngest {
+                await performSearchIngestOnce(source: source,
+                                              service: service,
+                                              providerHandle: providerHandle)
+            }
+            shouldIngest = true
+        } while await coordinator.finish(source: source)
     }
 
     private static func performSearchIngestOnce(source: SessionSource,
                                                 service: SearchIngestService,
                                                 providerHandle: ProviderHandle) async {
-        let input = await MainActor.run { () -> ([SearchIngestService.FileRef], SearchIngestService.IdentitySnapshot?, SearchIngestService.LivePathAuthority) in
-            let files = searchFileRefs(for: providerHandle.currentSessions())
+        // Capture the provider's published state together, then resolve file references on
+        // the utility task. Reference construction can open and stat every session path.
+        let (sessions, identitySnapshot, livePathAuthority) = await MainActor.run {
+            () -> ([Session], SearchIngestService.IdentitySnapshot?, SearchIngestService.LivePathAuthority) in
             let liveAuthority: SearchIngestService.LivePathAuthority
             if providerHandle.searchLivePathSnapshots.isApplicable {
                 if let snapshot = providerHandle.searchLivePathSnapshots.current() {
@@ -2438,11 +2444,10 @@ final class UnifiedSessionIndexer: ObservableObject {
             } else {
                 liveAuthority = .notApplicable
             }
-            return (files, providerHandle.searchIdentitySnapshots.current(), liveAuthority)
+            return (providerHandle.currentSessions(), providerHandle.searchIdentitySnapshots.current(), liveAuthority)
         }
-        let files = input.0
-        let identitySnapshot = input.1
-        let livePathAuthority = input.2
+        guard !Task.isCancelled else { return }
+        let files = searchFileRefs(for: sessions)
         // Identity-backed and path-backed sources must run even with no current
         // sessions so the ingest service can remove the final archived/deleted
         // database identity or the last live path. Ordinary file sources with no

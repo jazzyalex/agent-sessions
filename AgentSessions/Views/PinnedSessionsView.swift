@@ -19,41 +19,33 @@ struct PinnedSessionsView: View {
         let id: RowKey
         let title: String
         let sourceLabel: String
-        let statusLabel: LocalizedStringResource
-        let statusHelp: String
-        let lastSyncLabel: String
-        let sizeLabel: String
+        let cwd: String?
+        let repoName: String?
+        let modifiedAt: Date
+        let info: SessionArchiveInfo?
     }
 
     private var rows: [Row] {
-        let base = unified.allSessions.filter { $0.isFavorite }
-        let filtered: [Session]
-        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            filtered = base
-        } else {
-            let q = query.lowercased()
-            filtered = base.filter { s in
-                s.title.lowercased().contains(q) ||
-                s.source.displayName.lowercased().contains(q) ||
-                (s.repoName?.lowercased().contains(q) ?? false) ||
-                (s.cwd?.lowercased().contains(q) ?? false)
-            }
+        let live = unified.allSessions.filter(\.isFavorite).map { session in
+            Row(id: .init(source: session.source, id: session.id), title: session.title,
+                sourceLabel: session.source.displayName, cwd: session.cwd, repoName: session.repoName,
+                modifiedAt: session.modifiedAt, info: archiveManager.info(source: session.source, id: session.id))
         }
-
-        return filtered
-            .sorted { $0.modifiedAt > $1.modifiedAt }
-            .map { s in
-                let info = archiveManager.info(source: s.source, id: s.id)
-                return Row(
-                    id: .init(source: s.source, id: s.id),
-                    title: s.title,
-                    sourceLabel: s.source.displayName,
-                    statusLabel: archiveStatusLabel(for: info),
-                    statusHelp: archiveStatusHelp(for: info),
-                    lastSyncLabel: lastSyncLabel(for: info),
-                    sizeLabel: sizeLabel(for: info)
-                )
-            }
+        let liveKeys = Set(live.map(\.id))
+        let pinned = StarredSessionsStore().pinnedIDs(for: .opencode)
+        let incomplete = archiveManager.infoByKey.values.compactMap { info -> Row? in
+            guard info.source == .opencode, info.status == .error,
+                  pinned.contains(info.sessionID) else { return nil }
+            let key = RowKey(source: info.source, id: info.sessionID)
+            guard !liveKeys.contains(key) else { return nil }
+            return Row(id: key, title: info.title ?? info.sessionID, sourceLabel: info.source.displayName,
+                       cwd: info.cwd, repoName: nil, modifiedAt: info.endTime ?? info.pinnedAt, info: info)
+        }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return (live + incomplete).filter { row in
+            term.isEmpty || row.title.lowercased().contains(term) || row.sourceLabel.lowercased().contains(term)
+                || row.cwd?.lowercased().contains(term) == true || row.repoName?.lowercased().contains(term) == true
+        }.sorted { $0.modifiedAt > $1.modifiedAt }
     }
 
     var body: some View {
@@ -90,16 +82,16 @@ struct PinnedSessionsView: View {
                         .foregroundStyle(.secondary)
                 }
                 TableColumn("Status") { row in
-                    Text(row.statusLabel)
+                    Text(archiveStatusLabel(for: row.info))
                         .foregroundStyle(.secondary)
-                        .help(row.statusHelp)
+                        .help(archiveStatusHelp(for: row.info))
                 }
                 TableColumn("Last Sync") { row in
-                    Text(verbatim: row.lastSyncLabel)
+                    Text(verbatim: lastSyncLabel(for: row.info))
                         .foregroundStyle(.secondary)
                 }
                 TableColumn("Size") { row in
-                    Text(verbatim: row.sizeLabel)
+                    Text(verbatim: sizeLabel(for: row.info))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -112,7 +104,7 @@ struct PinnedSessionsView: View {
                 Button("Delete Saved Copies…") { requestDeleteArchivedSelection() }
                     .disabled(selection.isEmpty)
                 Button("Show Session Files") { revealUpstreamForSelection() }
-                    .disabled(selection.count != 1)
+                    .disabled(selection.count != 1 || selectedSession == nil)
                 Button("Show Saved Copy") { revealArchiveForSelection() }
                     .disabled(selection.count != 1)
                 Button("Remove from Saved") { unstarSelected() }
@@ -177,7 +169,7 @@ struct PinnedSessionsView: View {
             let pins = UserDefaults.standard.object(forKey: PreferencesKey.Archives.starPinsSessions) as? Bool ?? true
             return pins ? LocalizedStringResource("Saving…") : LocalizedStringResource("Saved")
         }
-        if info.upstreamMissing { return "Upstream missing" }
+        if info.upstreamMissing, info.status != .error { return "Upstream missing" }
         switch info.status {
         case .none: return "Saved"
         case .staging: return "Saving…"
@@ -189,8 +181,8 @@ struct PinnedSessionsView: View {
 
     private func archiveStatusHelp(for info: SessionArchiveInfo?) -> String {
         let pins = UserDefaults.standard.object(forKey: PreferencesKey.Archives.starPinsSessions) as? Bool ?? true
-        guard pins else { return String(localized: "Archiving is disabled in Settings.") }
         guard let info else {
+            if !pins { return String(localized: "Archiving is disabled in Settings.") }
             return String(localized: "Saved-copy metadata not initialized yet. Try “Show Saved Copy” to retry saving.")
         }
         var parts: [String] = []
@@ -225,10 +217,14 @@ struct PinnedSessionsView: View {
         }
     }
 
+    private var selectedSession: Session? {
+        guard let key = selection.first else { return nil }
+        return unified.allSessions.first { $0.id == key.id && $0.source == key.source }
+    }
+
     private func revealUpstreamForSelection() {
-        guard let key = selection.first else { return }
-        guard let s = unified.allSessions.first(where: { $0.id == key.id && $0.source == key.source }) else { return }
-        let url = URL(fileURLWithPath: s.filePath)
+        guard let session = selectedSession else { return }
+        let url = URL(fileURLWithPath: session.filePath)
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) {
             if isDir.boolValue {
