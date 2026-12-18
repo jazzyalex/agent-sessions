@@ -1026,7 +1026,7 @@ struct AgentCockpitHUDView: View {
     @State private var compactToolbarRevealTask: Task<Void, Never>? = nil
     @State private var presentationState: HUDPresentationState = .empty
     @StateObject private var derivedState: AgentCockpitHUDDerivedStateModel
-    @State private var limitsContentHeight: CGFloat = 30
+    @State private var limitsContentHeight = LimitsContentHeightKey.Measurement()
 
     private let fullBodyMinHeight: CGFloat = 170
     private let compactBodyRowHeight: CGFloat = 31
@@ -1076,7 +1076,7 @@ struct AgentCockpitHUDView: View {
 
 
     private var measuredLimitsContentHeight: CGFloat {
-        return max(30, limitsContentHeight)
+        HUDLimitsContentHeight.clamped(limitsContentHeight.total, openCodeGoHeight: limitsContentHeight.openCodeGo)
     }
 
     /// Natural width of the compact limits row at the active font size. Drives the
@@ -1301,9 +1301,10 @@ struct AgentCockpitHUDView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: showsRightClickHint)
-        .onPreferenceChange(LimitsContentHeightKey.self) { height in
-            guard height.isFinite, height > 0 else { return }
-            limitsContentHeight = height
+        .onPreferenceChange(LimitsContentHeightKey.self) { measurement in
+            guard measurement.total.isFinite, measurement.total > 0,
+                  measurement.openCodeGo.isFinite else { return }
+            limitsContentHeight = measurement
         }
         .applyIf(true) { view in
             view.ignoresSafeArea(.container, edges: .top)
@@ -3646,10 +3647,17 @@ enum QuotaMeterWeeklyHeaderResolver {
 }
 
 private struct LimitsContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
+    struct Measurement: Equatable {
+        var total: CGFloat = 0
+        var openCodeGo: CGFloat = 0
+    }
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+    static let defaultValue = Measurement()
+
+    static func reduce(value: inout Measurement, nextValue: () -> Measurement) {
+        let next = nextValue()
+        value.total = max(value.total, next.total)
+        value.openCodeGo = max(value.openCodeGo, next.openCodeGo)
     }
 }
 
@@ -4529,7 +4537,8 @@ private struct HUDLimitsRowsPanel: View {
         let showsAntigravity = providerShown(.antigravity)
         let antigravityGroups = showsAntigravity ? currentAntigravityGroups : []
         let showsOpenCodeGo = providerShown(.opencodeGo)
-        let openCodeGoSnapshot = showsOpenCodeGo ? openCodeGoQuotaStore.state.visibleSnapshot(at: clockNow) : nil
+        let openCodeGoSnapshot = showsOpenCodeGo && openCodeGoQuotaStore.credentialVerified
+            ? openCodeGoQuotaStore.state.visibleSnapshot(at: Date()) : nil
         let layout = rowLayout(for: rows, additionalRows: antigravityGroups.count + (openCodeGoSnapshot != nil ? 1 : 0))
         let presentation = RunwayPresentation.current(raw: runwayPresentationRaw)
         let openCodeGroup = OpenCodeHUDGroup.make(
@@ -4550,6 +4559,7 @@ private struct HUDLimitsRowsPanel: View {
                 && QuotaMeterProviderVisibility.isVisible(.antigravity, hiddenProvidersRaw: hiddenProvidersRaw),
             now: clockNow
         )
+        let hasProvidersBeforeGo = !rows.isEmpty || showsAntigravity || !antigravitySessions.isEmpty
         let observesAntigravityPace = AntigravityHUDSessions.observesPace(
             visibility: runwayVisibility, windowVisible: quotaWindowVisible, stripExpanded: stripExpanded)
         let antigravityDemand = observesAntigravityPace ? antigravitySessions.observedTranscripts : []
@@ -4626,17 +4636,20 @@ private struct HUDLimitsRowsPanel: View {
                         antigravitySessionRows(antigravitySessions.ungrouped, overflow: antigravitySessions.overflowCount)
                     }
                     if showsOpenCodeGo {
-                        if !rows.isEmpty || showsAntigravity || !antigravitySessions.isEmpty {
-                            Color.clear.frame(height: 7)
-                            Rectangle().fill(Color.primary.opacity(0.18)).frame(height: 1)
+                        VStack(spacing: 0) {
+                            if hasProvidersBeforeGo { openCodeGoSeparator }
+                            openCodeGoRows(openCodeGoSnapshot, layout: layout)
+                            if !hasProvidersBeforeGo && openCodeGroup != nil { openCodeGoSeparator }
                         }
-                        openCodeGoRows(openCodeGoSnapshot, layout: layout)
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: LimitsContentHeightKey.self,
+                                                       value: .init(openCodeGo: proxy.size.height))
+                            }
+                        }
                     }
-                    // Last, and inside the measured region, so its height reaches
-                    // `limitsWindowHeight`.
                     if let openCodeGroup {
-                        HUDOpenCodeSessionsGroup(model: openCodeGroup,
-                                                showsGroupSeparator: !rows.isEmpty || showsAntigravity || !antigravitySessions.isEmpty || showsOpenCodeGo)
+                        HUDOpenCodeSessionsGroup(model: openCodeGroup, showsGroupSeparator: hasProvidersBeforeGo)
                     }
                 }
             }
@@ -4645,7 +4658,7 @@ private struct HUDLimitsRowsPanel: View {
         .background(
             GeometryReader { proxy in
                 Color.clear
-                    .preference(key: LimitsContentHeightKey.self, value: proxy.size.height)
+                    .preference(key: LimitsContentHeightKey.self, value: .init(total: proxy.size.height))
             }
         )
         .onReceive(Self.clockTimer) { clockNow = $0 }
@@ -4823,6 +4836,13 @@ private struct HUDLimitsRowsPanel: View {
         }
     }
 
+    private var openCodeGoSeparator: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: HUDLimitsContentHeight.openCodeGoSeparatorSpacing)
+            Rectangle().fill(Color.primary.opacity(0.18)).frame(height: HUDLimitsContentHeight.openCodeGoSeparatorRule)
+        }
+    }
+
     @ViewBuilder
     private func openCodeGoRows(_ snapshot: OpenCodeGoQuotaSnapshot?, layout: RowLayout) -> some View {
         if let snapshot {
@@ -4834,7 +4854,8 @@ private struct HUDLimitsRowsPanel: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, LayoutTokens.xs)
+                    .lineLimit(1)
+                    .frame(height: HUDLimitsContentHeight.openCodeGoRetryHeight(enlarged: quotaMeterEnlarged))
                     .help(Text(error.message))
             }
 
@@ -4881,19 +4902,22 @@ private struct HUDLimitsRowsPanel: View {
                 .lineLimit(1)
                 .padding(.leading, 36)
                 .padding(.trailing, 14)
-                .frame(height: 20)
-                .padding(.bottom, 4)
+                .frame(height: HUDLimitsContentHeight.openCodeGoMonthlyRow)
+                .padding(.bottom, HUDLimitsContentHeight.openCodeGoMonthlyPadding)
                 .accessibilityElement(children: .combine)
             }
         } else {
             HStack(spacing: 8) {
                 HUDLimitsProviderIcon(provider: .opencodeGo)
                 switch openCodeGoQuotaStore.state {
+                case _ where !openCodeGoQuotaStore.credentialVerified || openCodeGoQuotaStore.refreshing:
+                    HUDLimitsLoadingSpinner()
+                    Text("Reading quota…")
                 case .loading:
                     HUDLimitsLoadingSpinner()
                     Text("Reading quota…")
                 case .unavailable(let error), .retrying(_, let error):
-                    Text(error.message)
+                    Text(error.message).help(Text(error.message))
                 case .ready:
                     Text("OpenCode Go quota is stale. Refresh to see current balances.")
                 }
@@ -4909,8 +4933,10 @@ private struct HUDLimitsRowsPanel: View {
             .font(.system(size: QuotaMeterTextMetrics.providerFontSize(enlarged: quotaMeterEnlarged),
                           weight: .medium, design: .monospaced))
             .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
             .padding(.horizontal, 14)
-            .frame(minHeight: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
+            .frame(height: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
         }
     }
 
@@ -6054,7 +6080,7 @@ private func formatTokenRatePerHour(_ perHour: Double) -> String {
 /// limit columns by the same ratio so Standard stays tight while Enlarged grows the
 /// columns to match the larger text. The compact window then hugs whichever width
 /// results (see HUDLimitsColumnLayout.compactContentWidth).
-private enum QuotaMeterTextMetrics {
+enum QuotaMeterTextMetrics {
     static func providerFontSize(enlarged: Bool) -> CGFloat { enlarged ? 13 : 12 }
     static func runwayFontSize(enlarged: Bool) -> CGFloat { enlarged ? 12 : 11 }
     static func providerRowHeight(enlarged: Bool) -> CGFloat { enlarged ? 32 : 30 }

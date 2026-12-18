@@ -44,6 +44,36 @@ final class OpenCodeGoQuotaTests: XCTestCase {
         XCTAssertEqual(snapshot.rolling?.compactPercentLabel(showUsed: true), "100%")
     }
 
+    func testRateLimitedStatusOverridesContradictoryPercent() throws {
+        let json = Data(#"{"usage":{"rolling":{"status":"rate-limited","percent":0,"resetsAt":"2030-01-01T15:00:00Z"}}}"#.utf8)
+        let observed = try XCTUnwrap(ISO8601DateFormatter().date(from: "2030-01-01T12:00:00Z"))
+        let meter = try XCTUnwrap(OpenCodeGoQuotaSnapshot.decode(json, observedAt: observed).rolling)
+
+        XCTAssertEqual(meter.remainingFraction, 0)
+        XCTAssertEqual(meter.compactPercentLabel(showUsed: false), "0%")
+        XCTAssertEqual(meter.compactPercentLabel(showUsed: true), "100%")
+        XCTAssertNotNil(meter.futureReset(at: observed))
+    }
+
+    @MainActor
+    func testResetHidesOnlyExpiredWindowsAndPreservesUntouchedRollingWindow() {
+        let observed = Date(timeIntervalSince1970: 1_800_000_000)
+        let boundary = observed.addingTimeInterval(10)
+        let snapshot = OpenCodeGoQuotaSnapshot(
+            observedAt: observed,
+            rolling: .init(window: .rolling, status: "ok", usedPercent: 0, resetAt: boundary),
+            weekly: .init(window: .weekly, status: "rate-limited", usedPercent: 100, resetAt: boundary),
+            monthly: .init(window: .monthly, status: "ok", usedPercent: 30, resetAt: boundary.addingTimeInterval(30))
+        )
+        let retrying = OpenCodeGoQuotaStore.State.retrying(snapshot, .timedOut)
+        XCTAssertEqual(snapshot.nextReset(after: observed), boundary)
+        XCTAssertEqual(retrying.visibleSnapshot(at: observed), snapshot)
+        let filtered = retrying.visibleSnapshot(at: boundary)
+        XCTAssertNil(filtered?.weekly)
+        XCTAssertEqual(filtered?.rolling, snapshot.rolling)
+        XCTAssertEqual(filtered?.monthly, snapshot.monthly)
+    }
+
     func testRejectsOutOfRangePercent() {
         let json = """
         { "usage": { "rolling": { "status": "ok", "percent": 105, "resetsAt": null } } }
@@ -269,8 +299,13 @@ final class OpenCodeGoQuotaTests: XCTestCase {
         var credential: OpenCodeGoCredential?
         var calls: [Call] = []
         var cancelledTokens: [String] = []
+        var onFetch: (() -> Void)?
+        var beforeResolve: (() async -> Void)?
         lazy var store = OpenCodeGoQuotaStore(
-            resolveCredential: { [unowned self] in self.credential },
+            resolveCredential: { [unowned self] in
+                await self.beforeResolve?()
+                return self.credential
+            },
             fetch: { [unowned self] token in await self.fetch(token) }
         )
 
@@ -282,6 +317,7 @@ final class OpenCodeGoQuotaTests: XCTestCase {
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
                     calls.append(Call(token: token, continuation: continuation))
+                    onFetch?()
                 }
             } onCancel: {
                 Task { @MainActor in self.cancelledTokens.append(token) }
@@ -301,6 +337,168 @@ final class OpenCodeGoQuotaTests: XCTestCase {
     }
 
     @MainActor
+    func testResetBoundaryStartsRefreshWithoutWaitingForPoll() async throws {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        harness.store.setDemand(surface, enabled: true)
+        defer { harness.store.setDemand(surface, enabled: false) }
+        await harness.waitForCalls(1)
+        let first = try XCTUnwrap(harness.calls.first)
+        let observed = Date()
+        let boundary = observed.addingTimeInterval(0.2)
+        let snapshot = OpenCodeGoQuotaSnapshot(
+            observedAt: observed,
+            rolling: .init(window: .rolling, status: "rate-limited", usedPercent: 100, resetAt: boundary),
+            weekly: nil, monthly: nil
+        )
+        let refreshed = expectation(description: "request at quota reset")
+        harness.onFetch = { refreshed.fulfill() }
+        first.continuation.resume(returning: .success(snapshot))
+
+        await fulfillment(of: [refreshed], timeout: 3)
+        harness.onFetch = nil
+        XCTAssertNil(harness.store.state.visibleSnapshot(at: Date()))
+        let second = try XCTUnwrap(harness.calls.dropFirst().first)
+        second.continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+    }
+
+    @MainActor
+    func testFirstReadCrossingResetImmediatelyRechecksExpiredResponse() async throws {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        harness.store.setDemand(surface, enabled: true)
+        defer { harness.store.setDemand(surface, enabled: false) }
+        await harness.waitForCalls(1)
+        let first = try XCTUnwrap(harness.calls.first)
+        let boundary = Date().addingTimeInterval(0.2)
+        try await Task.sleep(for: .seconds(0.25))
+        let stale = OpenCodeGoQuotaSnapshot(
+            observedAt: Date(),
+            rolling: .init(window: .rolling, status: "rate-limited", usedPercent: 100, resetAt: boundary),
+            weekly: nil, monthly: nil
+        )
+
+        first.continuation.resume(returning: .success(stale))
+        await harness.waitForCalls(2)
+        XCTAssertNil(harness.store.state.visibleSnapshot(at: Date()))
+        let retry = try XCTUnwrap(harness.calls.dropFirst().first)
+        retry.continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+    }
+
+    @MainActor
+    func testStaleOrTimedOutPreResetRequestGetsBoundaryRefresh() async throws {
+        try await checkBoundaryRefresh(deliverStaleReading: true)
+        try await checkBoundaryRefresh(deliverStaleReading: false)
+    }
+
+    @MainActor
+    private func checkBoundaryRefresh(deliverStaleReading: Bool) async throws {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        harness.store.setDemand(surface, enabled: true)
+        defer { harness.store.setDemand(surface, enabled: false) }
+        await harness.waitForCalls(1)
+        let initial = try XCTUnwrap(harness.calls.first)
+        let observed = Date()
+        let boundary = observed.addingTimeInterval(0.5)
+        let snapshot = OpenCodeGoQuotaSnapshot(
+            observedAt: observed,
+            rolling: .init(window: .rolling, status: "rate-limited", usedPercent: 100, resetAt: boundary),
+            weekly: nil, monthly: nil
+        )
+        initial.continuation.resume(returning: .success(snapshot))
+        await harness.settle()
+        harness.store.refresh()
+        await harness.waitForCalls(2)
+        let preReset = try XCTUnwrap(harness.calls.dropFirst().first)
+        try await Task.sleep(for: .seconds(max(0, boundary.timeIntervalSinceNow) + 0.05))
+
+        preReset.continuation.resume(returning: deliverStaleReading ? .success(snapshot) : .failure(.timedOut))
+        await harness.waitForCalls(3)
+        XCTAssertNil(harness.store.state.visibleSnapshot(at: Date()))
+        let postReset = try XCTUnwrap(harness.calls.dropFirst(2).first)
+        postReset.continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+    }
+
+    @MainActor
+    func testManualRefreshJoinsRunningCredentialCheckAfterTerminalError() async throws {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        harness.store.setDemand(surface, enabled: true)
+        defer { harness.store.setDemand(surface, enabled: false) }
+        await harness.waitForCalls(1)
+        let first = try XCTUnwrap(harness.calls.first)
+        first.continuation.resume(returning: .failure(.unauthorized))
+        await harness.settle()
+        XCTAssertEqual(harness.store.state, .unavailable(.unauthorized))
+
+        let checking = expectation(description: "periodic credential check running")
+        var resumeCheck: CheckedContinuation<Void, Never>?
+        harness.beforeResolve = {
+            await withCheckedContinuation { continuation in
+                resumeCheck = continuation
+                checking.fulfill()
+            }
+        }
+        harness.store.pollTick()
+        await fulfillment(of: [checking], timeout: 2)
+        harness.store.refresh()
+        harness.beforeResolve = nil
+        resumeCheck?.resume()
+        await harness.waitForCalls(2)
+        let retry = try XCTUnwrap(harness.calls.dropFirst().first)
+        retry.continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+    }
+
+    @MainActor
+    func testManualRefreshJoinsCredentialCheckOnReopenWithFreshReading() async throws {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+        harness.store.setDemand(surface, enabled: true)
+        defer { harness.store.setDemand(surface, enabled: false) }
+        await harness.waitForCalls(1)
+        let first = try XCTUnwrap(harness.calls.first)
+        first.continuation.resume(returning: .success(Self.snapshot(rolling: 10)))
+        await harness.settle()
+        harness.store.setDemand(surface, enabled: false)
+
+        let checking = expectation(description: "reopen credential check running")
+        var resumeCheck: CheckedContinuation<Void, Never>?
+        harness.beforeResolve = {
+            await withCheckedContinuation { continuation in
+                resumeCheck = continuation
+                checking.fulfill()
+            }
+        }
+        harness.store.setDemand(surface, enabled: true)
+        await fulfillment(of: [checking], timeout: 2)
+        harness.store.refresh()
+        harness.beforeResolve = nil
+        resumeCheck?.resume()
+        await harness.waitForCalls(2)
+        let retry = try XCTUnwrap(harness.calls.dropFirst().first)
+        retry.continuation.resume(returning: .success(Self.snapshot(rolling: 20)))
+        await harness.settle()
+    }
+
+    @MainActor
+    func testClosingBeforeQueuedWorkStartsNeverInvokesFetcher() async {
+        let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
+        let surface = UUID()
+
+        harness.store.setDemand(surface, enabled: true)
+        harness.store.setDemand(surface, enabled: false)
+        await harness.settle()
+
+        XCTAssertTrue(harness.calls.isEmpty)
+        XCTAssertFalse(harness.store.credentialVerified)
+    }
+
+    @MainActor
     func testChangedCredentialClearsCachedSnapshotWhenTrackingResumes() async {
         let harness = Harness(credential: Self.credential("sk-synthetic-account-a"))
         let surface = UUID()
@@ -317,9 +515,10 @@ final class OpenCodeGoQuotaTests: XCTestCase {
         harness.credential = Self.credential("sk-synthetic-account-b")
         harness.store.setDemand(surface, enabled: true)
 
+        XCTAssertFalse(harness.store.credentialVerified)
+        await harness.waitForCalls(2)
         XCTAssertEqual(harness.store.state, .loading)
         XCTAssertNil(harness.store.state.visibleSnapshot(at: Date()))
-        await harness.waitForCalls(2)
         XCTAssertEqual(harness.calls[1].token, "sk-synthetic-account-b")
         harness.calls[1].continuation.resume(returning: .success(Self.snapshot(rolling: 70)))
         await harness.settle()
@@ -358,8 +557,8 @@ final class OpenCodeGoQuotaTests: XCTestCase {
         harness.credential = nil
         harness.store.setDemand(surface, enabled: true)
 
-        XCTAssertEqual(harness.store.state, .unavailable(.missingKey))
         await harness.settle()
+        XCTAssertEqual(harness.store.state, .unavailable(.missingKey))
         XCTAssertEqual(harness.calls.count, 1)
         harness.store.setDemand(surface, enabled: false)
     }
@@ -488,8 +687,8 @@ final class OpenCodeGoQuotaTests: XCTestCase {
 
         harness.credential = Self.credential("sk-synthetic-account-b")
         harness.store.pollTick()
-        XCTAssertEqual(harness.store.state, .loading)
         await harness.waitForCalls(2)
+        XCTAssertEqual(harness.store.state, .loading)
         harness.calls[1].continuation.resume(returning: .failure(.transientRequestFailed))
         await harness.settle()
 

@@ -17,7 +17,7 @@ Agent Sessions is a local-first app.
 ## Data sharing
 - No session data is sent to any server.
 - Optional update checks (Sparkle) and optional model-price updates for Session Runway download public files without sending personal or session data.
-- If you turn on **Enable OpenCode Go tracking** in Settings → Usage Tracking (off by default), the app sends an authenticated read-only request to `https://opencode.ai/inference/go/v1/usage` about every two minutes while the OpenCode Go section of Quota Meter is visible. The request carries the OpenCode API key already stored on your Mac (`OPENCODE_GO_API_KEY`, `OPENCODE_API_KEY`, or OpenCode's `auth.json`) as a bearer token and receives your 5-hour, weekly, and monthly usage. No session or transcript data is sent, and the key is not stored or logged by Agent Sessions.
+- If you turn on **Enable OpenCode Go tracking** in Settings → Usage Tracking (off by default), the app sends an authenticated read-only request to `https://opencode.ai/inference/go/v1/usage` about every two minutes and when a quota window resets while the OpenCode Go section of Quota Meter is visible. The request carries the OpenCode API key already stored on your Mac (`OPENCODE_GO_API_KEY`, `OPENCODE_API_KEY`, or OpenCode's `auth.json`) as a bearer token and receives your 5-hour, weekly, and monthly usage. No session or transcript data is sent, and the key is not stored or logged by Agent Sessions.
 
 ## Contact
 jazzyalex@gmail.com

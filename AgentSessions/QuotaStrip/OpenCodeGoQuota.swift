@@ -15,13 +15,13 @@ struct OpenCodeGoQuotaSnapshot: Equatable, Sendable {
         let usedPercent: Int
         let resetAt: Date?
 
-        var remainingPercent: Int { max(0, min(100, 100 - usedPercent)) }
+        var remainingPercent: Int { isExhausted ? 0 : max(0, min(100, 100 - usedPercent)) }
         var remainingFraction: Double { Double(remainingPercent) / 100.0 }
-        var isFull: Bool { usedPercent <= 0 }
+        var isFull: Bool { remainingPercent == 100 }
         var isExhausted: Bool { usedPercent >= 100 || status == "rate-limited" }
 
         func displayedPercent(showUsed: Bool) -> Int {
-            showUsed ? max(0, min(100, usedPercent)) : remainingPercent
+            showUsed ? 100 - remainingPercent : remainingPercent
         }
 
         func compactPercentLabel(showUsed: Bool) -> String {
@@ -49,6 +49,27 @@ struct OpenCodeGoQuotaSnapshot: Equatable, Sendable {
         case .weekly: return weekly
         case .monthly: return monthly
         }
+    }
+
+    private var windows: [Meter] { [rolling, weekly, monthly].compactMap { $0 } }
+
+    func nextReset(after now: Date) -> Date? {
+        windows.compactMap { $0.futureReset(at: now) }.min()
+    }
+
+    func hasExpiredWindow(at now: Date) -> Bool {
+        windows.contains { $0.showsReset && ($0.resetAt.map { $0 <= now } ?? false) }
+    }
+
+    func removingExpiredWindows(at now: Date) -> Self? {
+        func current(_ meter: Meter?) -> Meter? {
+            guard let meter else { return nil }
+            if meter.showsReset, let reset = meter.resetAt, reset <= now { return nil }
+            return meter
+        }
+        let snapshot = Self(observedAt: observedAt, rolling: current(rolling),
+                            weekly: current(weekly), monthly: current(monthly))
+        return snapshot.windows.isEmpty ? nil : snapshot
     }
 
     static func decode(_ data: Data, observedAt: Date) throws -> Self {
@@ -102,11 +123,12 @@ enum OpenCodeGoQuotaError: Error, Equatable, Sendable {
     case timedOut
     case invalidResponse
     case transientRequestFailed
+    case rateLimited
     case requestFailed
 
     var canRetry: Bool {
         switch self {
-        case .timedOut, .transientRequestFailed, .requestFailed:
+        case .timedOut, .transientRequestFailed, .rateLimited, .requestFailed:
             return true
         case .missingKey, .unauthorized, .noActivePlan, .invalidResponse:
             return false
@@ -115,7 +137,7 @@ enum OpenCodeGoQuotaError: Error, Equatable, Sendable {
 
     var allowsCachedQuota: Bool {
         switch self {
-        case .timedOut, .transientRequestFailed:
+        case .timedOut, .transientRequestFailed, .rateLimited:
             return true
         default:
             return false
@@ -129,7 +151,7 @@ enum OpenCodeGoQuotaError: Error, Equatable, Sendable {
         case .noActivePlan: "No active OpenCode Go subscription for this API key."
         case .timedOut: "OpenCode Go quota request timed out."
         case .invalidResponse: "OpenCode Go returned unreadable quota data."
-        case .transientRequestFailed, .requestFailed: "Could not refresh OpenCode Go quota."
+        case .transientRequestFailed, .rateLimited, .requestFailed: "Could not refresh OpenCode Go quota."
         }
     }
 }
@@ -165,15 +187,17 @@ enum OpenCodeGoAuthResolver {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> OpenCodeGoCredential? {
-        let files = authFileCandidates(environment: environment, homeDirectory: homeDirectory)
-            .compactMap { url in readAuthObject(from: url).map { (url, $0) } }
-
         func fromEnvironment(_ key: String, goSpecific: Bool) -> OpenCodeGoCredential? {
             guard let raw = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
                 return nil
             }
             return OpenCodeGoCredential(token: raw, source: .environment(key), isGoSpecific: goSpecific)
         }
+
+        if let explicit = fromEnvironment(goEnvironmentKey, goSpecific: true) { return explicit }
+
+        let files = authFileCandidates(environment: environment, homeDirectory: homeDirectory)
+            .compactMap { url in readAuthObject(from: url).map { (url, $0) } }
 
         func fromFiles(_ providerKey: String, goSpecific: Bool) -> OpenCodeGoCredential? {
             for (url, object) in files {
@@ -186,8 +210,7 @@ enum OpenCodeGoAuthResolver {
             return nil
         }
 
-        return fromEnvironment(goEnvironmentKey, goSpecific: true)
-            ?? fromFiles(goProviderKey, goSpecific: true)
+        return fromFiles(goProviderKey, goSpecific: true)
             ?? fromEnvironment(genericEnvironmentKey, goSpecific: false)
             ?? fromFiles(genericProviderKey, goSpecific: false)
     }
@@ -239,7 +262,7 @@ enum OpenCodeGoAuthResolver {
     }
 }
 
-struct OpenCodeGoQuotaProbe {
+struct OpenCodeGoQuotaProbe: Sendable {
     static let productionEndpoint = URL(string: "https://opencode.ai/inference/go/v1/usage")!
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate {
@@ -261,11 +284,11 @@ struct OpenCodeGoQuotaProbe {
     }()
 
     private let endpoint: URL?
-    private let environment: () -> [String: String]
+    private let environment: @Sendable () -> [String: String]
     private let homeDirectory: URL
 
     init(
-        environment: @escaping () -> [String: String] = { ProcessInfo.processInfo.environment },
+        environment: @escaping @Sendable () -> [String: String] = { ProcessInfo.processInfo.environment },
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) {
         self.environment = environment
@@ -316,6 +339,7 @@ struct OpenCodeGoQuotaProbe {
     func fetch(token: String) async -> Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError> {
         guard let request = request(token: token) else { return .failure(.missingKey) }
         do {
+            try Task.checkCancellation()
             let (data, response) = try await Self.session.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 return .failure(.invalidResponse)
@@ -330,7 +354,9 @@ struct OpenCodeGoQuotaProbe {
                 return .failure(.unauthorized)
             case 403:
                 return .failure(.noActivePlan)
-            case 429, 500...599:
+            case 429:
+                return .failure(.rateLimited)
+            case 500...599:
                 return .failure(.transientRequestFailed)
             default:
                 return .failure(.requestFailed)
@@ -346,14 +372,21 @@ struct OpenCodeGoQuotaProbe {
     }
 }
 
+private actor OpenCodeGoCredentialReader {
+    func resolve(using probe: OpenCodeGoQuotaProbe) -> OpenCodeGoCredential? {
+        probe.resolveCredential()
+    }
+}
+
 @MainActor
 final class OpenCodeGoQuotaStore: ObservableObject {
-    typealias CredentialResolver = () -> OpenCodeGoCredential?
+    typealias CredentialResolver = () async -> OpenCodeGoCredential?
     typealias Fetcher = (String) async -> Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError>
 
     static let shared = {
         let probe = OpenCodeGoQuotaProbe()
-        return OpenCodeGoQuotaStore(resolveCredential: probe.resolveCredential, fetch: probe.fetch)
+        let reader = OpenCodeGoCredentialReader()
+        return OpenCodeGoQuotaStore(resolveCredential: { await reader.resolve(using: probe) }, fetch: probe.fetch)
     }()
 
     static let refreshInterval: TimeInterval = 120
@@ -365,13 +398,16 @@ final class OpenCodeGoQuotaStore: ObservableObject {
         case retrying(OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError)
         case unavailable(OpenCodeGoQuotaError)
 
-        func visibleSnapshot(at now: Date) -> OpenCodeGoQuotaSnapshot? {
+        var snapshot: OpenCodeGoQuotaSnapshot? {
             switch self {
-            case .ready(let snapshot), .retrying(let snapshot, _):
-                return now.timeIntervalSince(snapshot.observedAt) < 300 ? snapshot : nil
-            case .loading, .unavailable:
-                return nil
+            case .ready(let snapshot), .retrying(let snapshot, _): return snapshot
+            case .loading, .unavailable: return nil
             }
+        }
+
+        func visibleSnapshot(at now: Date) -> OpenCodeGoQuotaSnapshot? {
+            guard let snapshot, now.timeIntervalSince(snapshot.observedAt) < 300 else { return nil }
+            return snapshot.removingExpiredWindows(at: now)
         }
 
         func afterFailure(_ error: OpenCodeGoQuotaError, at now: Date) -> Self {
@@ -384,6 +420,7 @@ final class OpenCodeGoQuotaStore: ObservableObject {
 
     @Published private(set) var state: State = .loading
     @Published private(set) var refreshing = false
+    @Published private(set) var credentialVerified = false
 
     /// Fingerprint of the credential `state` belongs to. Any snapshot in `state`
     /// was read with this credential; a different or missing credential clears it.
@@ -396,8 +433,11 @@ final class OpenCodeGoQuotaStore: ObservableObject {
     private var demands: Set<UUID> = []
     private var active = false
     private var polling: Task<Void, Never>?
-    private var inFlight: (id: UUID, task: Task<Void, Never>)?
+    private var inFlight: (id: UUID, startedAt: Date, task: Task<Void, Never>)?
     private var nextRefreshAt: Date?
+    private var refreshRequested = false
+    private var credentialCheck: Task<Void, Never>?
+    private var resetRefresh: Task<Void, Never>?
 
     init(
         resolveCredential: @escaping CredentialResolver,
@@ -424,23 +464,26 @@ final class OpenCodeGoQuotaStore: ObservableObject {
         polling?.cancel()
         polling = nil
         guard nextActive else {
+            cancelCredentialCheck()
+            resetRefresh?.cancel()
+            resetRefresh = nil
+            credentialVerified = false
+            refreshRequested = false
             nextRefreshAt = nil
             cancelInFlight()
             return
         }
 
-        let credential = bindCredential()
-        let current = now()
-        if credential != nil,
-           let snapshot = state.visibleSnapshot(at: current),
-           current.timeIntervalSince(snapshot.observedAt) < Self.refreshInterval {
-            nextRefreshAt = snapshot.observedAt.addingTimeInterval(Self.refreshInterval)
-        } else {
-            if credential != nil, state.visibleSnapshot(at: current) == nil {
-                state = .loading
+        checkCredential { store, credential in
+            let current = store.now()
+            if !store.refreshRequested, credential != nil, let snapshot = store.state.snapshot,
+               current.timeIntervalSince(snapshot.observedAt) < Self.refreshInterval,
+               !snapshot.hasExpiredWindow(at: current) {
+                store.nextRefreshAt = snapshot.observedAt.addingTimeInterval(Self.refreshInterval)
+                store.scheduleReset(for: snapshot)
+            } else {
+                store.startRequest(with: credential)
             }
-            nextRefreshAt = nil
-            refresh()
         }
         polling = Task { [weak self] in
             while !Task.isCancelled {
@@ -454,39 +497,60 @@ final class OpenCodeGoQuotaStore: ObservableObject {
     /// One polling step: pick up a changed or removed key right away, otherwise
     /// refresh once the cached reading is due.
     func pollTick() {
-        guard active else { return }
         let previous = boundFingerprint
-        let credential = bindCredential()
-        if credential?.fingerprint != previous {
-            refresh()
-        } else if let nextRefreshAt, nextRefreshAt <= now() {
-            refresh()
+        checkCredential { store, credential in
+            let scheduledRefreshIsDue = store.nextRefreshAt.map { $0 <= store.now() } ?? false
+            if store.refreshRequested || credential?.fingerprint != previous || scheduledRefreshIsDue {
+                store.startRequest(with: credential)
+            }
         }
     }
 
     func refresh() {
         guard active, inFlight == nil else { return }
-        guard let credential = bindCredential() else {
-            // Keep checking so a key added later is picked up.
-            nextRefreshAt = now().addingTimeInterval(Self.refreshInterval)
-            return
-        }
+        refreshRequested = true
+        pollTick()
+    }
 
+    private func checkCredential(_ apply: @escaping (OpenCodeGoQuotaStore, OpenCodeGoCredential?) -> Void) {
+        guard active, credentialCheck == nil else { return }
+        let resolve = resolveCredential
+        credentialCheck = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let credential = await resolve()
+            guard !Task.isCancelled, let self, self.active else { return }
+            self.credentialCheck = nil
+            self.bindCredential(credential)
+            self.credentialVerified = true
+            apply(self, credential)
+        }
+    }
+
+    private func startRequest(with credential: OpenCodeGoCredential?) {
+        guard active, inFlight == nil else { return }
+        refreshRequested = false
+        guard let credential else { return }
         let requestID = UUID()
         let fingerprint = credential.fingerprint
         let fetch = self.fetch
         refreshing = true
         let task = Task { [weak self] in
+            guard !Task.isCancelled, self?.active == true, self?.inFlight?.id == requestID else { return }
             let result = await fetch(credential.token)
             self?.complete(requestID: requestID, fingerprint: fingerprint, result: result)
         }
-        inFlight = (requestID, task)
+        inFlight = (requestID, now(), task)
     }
 
     /// Clears everything read so far, e.g. when tracking is turned off.
     func reset() {
+        cancelCredentialCheck()
+        resetRefresh?.cancel()
+        resetRefresh = nil
+        credentialVerified = false
         cancelInFlight()
         boundFingerprint = nil
+        refreshRequested = false
         state = .loading
         nextRefreshAt = nil
     }
@@ -494,40 +558,75 @@ final class OpenCodeGoQuotaStore: ObservableObject {
     private func complete(requestID: UUID,
                           fingerprint: String,
                           result: Result<OpenCodeGoQuotaSnapshot, OpenCodeGoQuotaError>) {
-        // Only the request this store is still waiting for may change state.
-        guard inFlight?.id == requestID else { return }
-        inFlight = nil
-        refreshing = false
-        guard active else { return }
-        guard bindCredential()?.fingerprint == fingerprint else {
-            refresh()
-            return
-        }
+        guard active, inFlight?.id == requestID else { return }
+        cancelCredentialCheck()
+        checkCredential { store, credential in
+            guard let request = store.inFlight, request.id == requestID else {
+                store.startRequest(with: credential)
+                return
+            }
+            store.inFlight = nil
+            store.refreshing = false
+            guard credential?.fingerprint == fingerprint else { return }
 
-        let current = now()
-        switch result {
-        case .success(let snapshot):
-            state = .ready(snapshot)
-            nextRefreshAt = current.addingTimeInterval(Self.refreshInterval)
-        case .failure(let error):
-            state = state.afterFailure(error, at: current)
-            nextRefreshAt = error.canRetry ? current.addingTimeInterval(Self.refreshInterval) : nil
+            let current = store.now()
+            func crossedReset(in snapshot: OpenCodeGoQuotaSnapshot?) -> Bool {
+                snapshot?.nextReset(after: request.startedAt).map { $0 <= current } ?? false
+            }
+            let crossedKnownReset = crossedReset(in: store.state.snapshot)
+            switch result {
+            case .success(let snapshot):
+                store.state = .ready(snapshot)
+                store.nextRefreshAt = current.addingTimeInterval(Self.refreshInterval)
+                store.scheduleReset(for: snapshot)
+                // A pre-reset request can finish just after the boundary with
+                // a reading for the old window. Give the boundary its own
+                // refresh once, even when the first request occupied the slot.
+                if (crossedKnownReset || crossedReset(in: snapshot)), snapshot.hasExpiredWindow(at: current) {
+                    store.startRequest(with: credential)
+                }
+            case .failure(let error):
+                store.state = store.state.afterFailure(error, at: current)
+                store.nextRefreshAt = error.canRetry ? current.addingTimeInterval(Self.refreshInterval) : nil
+                store.scheduleReset(for: store.state.snapshot)
+                if crossedKnownReset, error.canRetry, error != .rateLimited {
+                    store.startRequest(with: credential)
+                }
+            }
         }
     }
 
-    /// Resolves the current credential and drops any state read with a different one.
-    @discardableResult
-    private func bindCredential() -> OpenCodeGoCredential? {
-        let credential = resolveCredential()
-        let fingerprint = credential?.fingerprint
-        guard fingerprint != boundFingerprint || (credential == nil && state != .unavailable(.missingKey)) else {
-            return credential
+    private func scheduleReset(for snapshot: OpenCodeGoQuotaSnapshot?) {
+        resetRefresh?.cancel()
+        resetRefresh = nil
+        guard let resetAt = snapshot?.nextReset(after: now()) else { return }
+        resetRefresh = Task { [weak self] in
+            guard let delay = self.map({ resetAt.timeIntervalSince($0.now()) }) else { return }
+            try? await Task.sleep(for: .seconds(max(0, delay)))
+            guard !Task.isCancelled, let self, self.active else { return }
+            self.objectWillChange.send()
+            // Invalidate the displayed window immediately, even if the
+            // boundary refresh has to wait for credential lookup or transport.
+            self.nextRefreshAt = self.now()
+            self.pollTick()
+            self.scheduleReset(for: snapshot)
         }
+    }
+
+    private func cancelCredentialCheck() {
+        credentialCheck?.cancel()
+        credentialCheck = nil
+    }
+
+    private func bindCredential(_ credential: OpenCodeGoCredential?) {
+        let fingerprint = credential?.fingerprint
+        guard fingerprint != boundFingerprint || (credential == nil && state != .unavailable(.missingKey)) else { return }
         cancelInFlight()
+        resetRefresh?.cancel()
+        resetRefresh = nil
         boundFingerprint = fingerprint
         nextRefreshAt = nil
         state = credential == nil ? .unavailable(.missingKey) : .loading
-        return credential
     }
 
     private func cancelInFlight() {
