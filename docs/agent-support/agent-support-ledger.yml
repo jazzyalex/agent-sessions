@@ -9,6 +9,68 @@
 # - Claude + Codex include separate "usage/limits" channels which must be monitored.
 #
 entries:
+  - agent_sessions_version: "8.0.2+unreleased"
+    as_of_date_utc: "2026-12-16"
+    as_of_commit: "45c472e8"
+    note: "OpenClaw's config repair and schema 45 to 47 migration cleared the previous hold. Offline comparison of the saved native tool turn against the updated modelPromptProjection fixture found zero unknown fields and zero parse errors across eight events. The installed build was verified with 46 focused XCTest and 133 Python checks, and OpenClaw stayed shut down during the offline follow-up."
+    report: "scripts/probe_scan_output/agent_watch/20261216-202422-027868Z-p2233-prebump/report.json"
+    verified:
+      openclaw:
+        sessions:
+          max_verified_version: "2026.12.12"
+          scope: "Installed build 7ee53db only. Saved local native tool turn, SQLite schema 47, and offline parser and baseline validation."
+          evidence:
+            - "scripts/probe_scan_output/agent_watch/20261216-202422-027868Z-p2233-prebump/report.json"
+            - "Resources/Fixtures/stage0/agents/openclaw/sqlite/openclaw-agent.sql"
+            - "AgentSessionsTests/OpenClawSqliteStoreTests.swift"
+            - "scripts/tests/test_openclaw_sqlite_monitoring.py"
+  - agent_sessions_version: "8.0.1+unreleased"
+    as_of_date_utc: "2026-12-15"
+    as_of_commit: "f02fa44a"
+    note: "Ten stable builds and the installed DeepSeek Harness prerelease passed native tool and weekly checks. OpenClaw and legacy Cursor remain held. Codex and Claude usage probes passed, and GPT-6.3 Astra now resolves in the price coverage scan."
+    report: "scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json"
+    replay:
+      evidence: "scripts/probe_scan_output/replay/20261215-focused-counts.json"
+      scope: "35 production-parser replays across Codex, Claude, Antigravity, Copilot, Kimi and OpenCode, including the selected native tool sessions and retained drift samples."
+    verified:
+      codex: {"sessions":{"max_verified_version":"0.177.4","scope":"Stable native tool turn, transcript schema, discovery and Codex status","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183428-800065Z-p8945-prebump/report.json"]},"usage_limits":{"max_verified_version":"0.177.4","scope":"Live status, quota and session usage probes","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183428-800065Z-p8945-prebump/report.json"]}}
+      claude: {"sessions":{"max_verified_version":"2.1.347","scope":"Stable native tool turn, transcript schema, discovery and authenticated Claude usage","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183159-913217Z-p6143-prebump/report.json"]},"usage_limits":{"max_verified_version":"2.1.347","scope":"Live status, quota and session usage probes","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183159-913217Z-p6143-prebump/report.json"]}}
+      antigravity: {"sessions":{"max_verified_version":"1.5.31","scope":"Stable native tool call and result, CLI schema and discovery","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-184025-241437Z-p13619-prebump/report.json"]}}
+      copilot_cli: {"sessions":{"max_verified_version":"1.0.127","scope":"Stable native tool execution and result, schema and discovery","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-184025-241437Z-p13619-prebump/report.json"]}}
+      opencode: {"sessions":{"max_verified_version":"2.5.1","scope":"Stable native SQLite tool result and retained transcript replay","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183158-306066Z-p6134-prebump/report.json"]}}
+      hermes: {"sessions":{"max_verified_version":"1.0.4","scope":"Stable native SQLite tool turn, schema and discovery","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183353-825147Z-p8734-prebump/report.json"]}}
+      pi: {"sessions":{"max_verified_version":"1.10.0","scope":"Stable native JSONL tool call and result, schema and discovery","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183158-306066Z-p6134-prebump/report.json"]}}
+      kimi_code: {"sessions":{"max_verified_version":"2.10.1","scope":"Stable native loop tool call and result, schema and discovery","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-184024-508398Z-p13612-prebump/report.json"]}}
+      grok_cli: {"sessions":{"max_verified_version":"2.0.21","scope":"Stable Grok Build SQLite paired tools and discovery","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183158-104964Z-p6128-prebump/report.json"]}}
+      cline: {"sessions":{"max_verified_version":"3.0.76","scope":"Stable native tool transcript using Codex OAuth","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-183318-356223Z-p8238-prebump/report.json"]}}
+      deepseek_harness: {"sessions":{"max_verified_version":"0.3.0-rc.2","scope":"Installed 0.3.0-rc.2 prerelease native v4 tool turn only","evidence":["scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json","scripts/probe_scan_output/agent_watch/20261215-184024-508398Z-p13612-prebump/report.json"]}}
+  - agent_sessions_version: "8.0+unreleased"
+    as_of_date_utc: "2026-12-10"
+    as_of_commit: "7d4cbf66"
+    note: "Grok Build, OpenClaw, Pi, and Cline passed native tool-turn and weekly transcript checks. Retained Cursor history passed schema sampling. The legacy Cursor CLI is absent on this host."
+    report: "scripts/probe_scan_output/agent_watch/20261210-233822-639204Z-p89640/report.json"
+    verified:
+      grok_cli: {"sessions":{"max_verified_version":"2.0.15","scope":"unified CLI SQLite discovery, transcript and search","evidence":["scripts/probe_scan_output/agent_watch/20261210-233420-045716Z-p85013-prebump/report.json","Resources/Fixtures/stage0/agents/grok/unified-cli-schema.json"]}}
+      openclaw: {"sessions":{"max_verified_version":"2026.12.8","scope":"native SQLite schema 45 tool transcript","evidence":["scripts/probe_scan_output/agent_watch/20261210-230933-368109Z-p46658-prebump/report.json","scripts/probe_scan_output/agent_watch/20261210-233822-639204Z-p89640/report.json"]}}
+      pi: {"sessions":{"max_verified_version":"1.9.1","scope":"native JSONL tool transcript","evidence":["scripts/probe_scan_output/agent_watch/20261210-230933-368109Z-p46658-prebump/report.json","scripts/probe_scan_output/agent_watch/20261210-233822-639204Z-p89640/report.json"]}}
+      cline: {"sessions":{"max_verified_version":"3.0.76","scope":"native tool transcript using OpenAI Codex OAuth","evidence":["scripts/probe_scan_output/agent_watch/20261210-230933-368109Z-p46658-prebump/report.json","scripts/probe_scan_output/agent_watch/20261210-233822-639204Z-p89640/report.json"]}}
+  - agent_sessions_version: "8.0+unreleased"
+    as_of_date_utc: "2026-12-10"
+    as_of_commit: "387c34ad"
+    note: "7 latest stable builds and the installed DeepSeek Harness prerelease passed native tool verification. OpenCode split assistant parts are fingerprinted, and mixed split and inline messages keep both in the transcript and search. The matrix records the agents that remain held."
+    report: "scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json"
+    replay:
+      evidence: "scripts/probe_scan_output/replay/counts.json"
+      scope: "Bounded native and retained-session replay with production parsers for Codex, Claude, Copilot, Kimi, Antigravity and OpenCode. OpenCode 2.5.1 also passed the native transcript and search check."
+    verified:
+      codex: {"sessions":{"max_verified_version":"0.176.0","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json","scripts/probe_scan_output/agent_watch/20261210-221239-743656Z-p63071-prebump/report.json"]},"usage_limits":{"max_verified_version":"0.176.0","scope":"Codex status and session usage","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json"]}}
+      claude: {"sessions":{"max_verified_version":"2.1.345","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json","scripts/probe_scan_output/agent_watch/20261210-221639-458318Z-p67877-prebump/report.json"]},"usage_limits":{"max_verified_version":"2.1.345","scope":"Claude status and authenticated usage","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json"]}}
+      antigravity: {"sessions":{"max_verified_version":"1.5.28","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json","scripts/probe_scan_output/agent_watch/20261210-220335-246185Z-p41994-prebump/report.json"]}}
+      copilot: {"sessions":{"max_verified_version":"1.0.124","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json","scripts/probe_scan_output/agent_watch/20261210-220345-169827Z-p42465-prebump/report.json"]}}
+      opencode: {"sessions":{"max_verified_version":"2.5.1","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json","scripts/probe_scan_output/agent_watch/20261210-221240-445310Z-p63123-prebump/report.json"]}}
+      hermes: {"sessions":{"max_verified_version":"1.0.0","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json","scripts/probe_scan_output/agent_watch/20261210-220335-239400Z-p41993-prebump/report.json"]}}
+      kimi: {"sessions":{"max_verified_version":"2.10.0","scope":"latest stable native tool session","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json","scripts/probe_scan_output/agent_watch/20261210-221240-440353Z-p63120-prebump/report.json"]}}
+      deepseek_harness: {"sessions":{"max_verified_version":"0.2.2-rc.5","scope":"installed prerelease only","evidence":["scripts/probe_scan_output/agent_watch/20261210-221901-100065Z-p70103/report.json","scripts/probe_scan_output/agent_watch/20261210-220402-137235Z-p43685-prebump/report.json"]}}
   - agent_sessions_version: "7.0.1+unreleased"
     as_of_date_utc: "2026-12-02"
     as_of_commit: "191765aa"

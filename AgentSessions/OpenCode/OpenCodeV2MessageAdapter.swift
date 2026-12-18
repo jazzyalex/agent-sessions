@@ -85,9 +85,12 @@ enum OpenCodeV2MessageAdapter {
             }
 
             var parts: [(id: String, dict: [String: Any])] = []
-            if !hasExternalParts, let content = data["content"] as? [[String: Any]] {
+            if let content = data["content"] as? [[String: Any]] {
+                // OpenCode 2.5.1 reads split parts first, then appends content
+                // an older build wrote inline after the message was split.
+                let inlineIDPrefix = hasExternalParts ? rowID + "-inline" : rowID
                 for (index, item) in content.enumerated() {
-                    parts.append(contentPart(item, messageID: rowID, ordinal: Int64(index)))
+                    parts.append(contentPart(item, messageID: inlineIDPrefix, ordinal: Int64(index)))
                 }
             }
             // One assistant row is one model request, which is exactly what a

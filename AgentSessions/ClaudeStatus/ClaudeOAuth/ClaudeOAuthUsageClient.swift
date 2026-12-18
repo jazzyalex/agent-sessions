@@ -97,7 +97,7 @@ actor ClaudeOAuthUsageClient {
     // shared across all consumers rather than each one burning quota independently.
     private static let sharedCacheURL = URL(fileURLWithPath: "/tmp/claude/statusline-usage-cache.json")
     private static let sharedCacheTokenURL = URL(fileURLWithPath: "/tmp/claude/statusline-usage-cache.token")
-    private static let cacheMaxAge: TimeInterval = 3 * 60
+    static let cacheMaxAge: TimeInterval = 3 * 60
 
     /// Resolved once at init from `claude --version`; falls back to a safe default.
     private let userAgent: String
@@ -115,12 +115,12 @@ actor ClaudeOAuthUsageClient {
             || message.contains("inactive plan")
     }
 
-    init() {
+    init(session: URLSession? = nil, userAgent: String? = nil) {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 12
-        self.session = URLSession(configuration: config)
-        self.userAgent = Self.resolveUserAgent()
+        self.session = session ?? URLSession(configuration: config)
+        self.userAgent = userAgent ?? Self.resolveUserAgent()
     }
 
     /// Shell out to `claude --version` with a timeout guard and cache the result.
@@ -151,7 +151,15 @@ actor ClaudeOAuthUsageClient {
         return "claude-code/\(version)"
     }
 
-    func fetch(token: String) async throws -> (response: ClaudeOAuthRawUsageResponse, bodyHash: String, rawBody: String, fromCache: Bool, fetchedAt: Date) {
+    typealias Reading = (response: ClaudeOAuthRawUsageResponse, bodyHash: String, rawBody: String, fromCache: Bool, fetchedAt: Date)
+
+    enum FetchPolicy: Sendable {
+        case cacheThenNetwork
+        case cacheOnly
+        case networkOnly
+    }
+
+    func fetch(token: String, policy: FetchPolicy) async throws -> Reading? {
         let tokenFP = tokenFingerprint(token)
 
         // Check shared file cache first — avoids redundant API calls across
@@ -167,10 +175,12 @@ actor ClaudeOAuthUsageClient {
         // CLI-RPC stream. This does NOT affect the runway burn itself — that no
         // longer depends on a fresh projection. See
         // docs/claude-usage-projection-freshness.md (decision: accept).
-        if let cached = readSharedCache(tokenFingerprint: tokenFP) {
+        if policy != .networkOnly, let cached = readSharedCache(tokenFingerprint: tokenFP) {
             os_log("ClaudeOAuth: serving from shared cache (age %.0fs)", log: log, type: .debug, cached.age)
             return cached.result
         }
+
+        guard policy != .cacheOnly else { return nil }
 
         var request = URLRequest(url: Self.endpoint)
         request.httpMethod = "GET"
@@ -203,10 +213,8 @@ actor ClaudeOAuthUsageClient {
             if http.statusCode == 429 {
                 // Clamp to minimum 5 minutes — server sometimes returns 0 which
                 // is not actionable and causes rapid retry loops that extend the window.
-                let raw = (http.value(forHTTPHeaderField: "Retry-After"))
-                    .flatMap(TimeInterval.init) ?? 0
-                let retryAfter = max(raw, 300)
-                os_log("ClaudeOAuth: 429 rate limited, retry-after=%.0fs (raw=%.0f)", log: log, type: .info, retryAfter, raw)
+                let retryAfter = Self.retryDelay(for: http)
+                os_log("ClaudeOAuth: 429 rate limited, retry-after=%.0fs", log: log, type: .info, retryAfter)
                 throw ClaudeOAuthUsageClientError.rateLimited(retryAfter: retryAfter)
             }
             guard (200..<300).contains(http.statusCode) else {
@@ -239,6 +247,22 @@ actor ClaudeOAuthUsageClient {
 
         os_log("ClaudeOAuth: fetch succeeded", log: log, type: .debug)
         return (parsed, bodyHash, rawBody, false, Date())
+    }
+
+    nonisolated static func retryDelay(for response: HTTPURLResponse, now: Date = Date()) -> TimeInterval {
+        guard let value = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) else { return 300 }
+        if let seconds = TimeInterval(value), seconds.isFinite {
+            return max(seconds, 300)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "EEEE, dd-MMM-yy HH:mm:ss zzz", "EEE MMM d HH:mm:ss yyyy"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: value) { return max(date.timeIntervalSince(now), 300) }
+        }
+        return 300
     }
 
     // MARK: - Shared File Cache

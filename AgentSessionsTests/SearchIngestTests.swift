@@ -1761,6 +1761,20 @@ final class SearchIngestTests: XCTestCase {
 
     // MARK: - SearchIngestCoordinator (pure single-flight + coalesce state machine)
 
+    func testIdleOnlyRetryDoesNotQueuePreflightButProviderUpdateDoes() {
+        var coordinator = SearchIngestCoordinator()
+
+        XCTAssertEqual(coordinator.request(source: .codex, onlyIfIdle: true), .startNow)
+        XCTAssertEqual(coordinator.request(source: .codex, onlyIfIdle: true), .alreadyInFlight)
+        XCTAssertFalse(coordinator.finish(source: .codex))
+
+        XCTAssertEqual(coordinator.request(source: .codex, onlyIfIdle: true), .startNow)
+        XCTAssertEqual(coordinator.request(source: .codex), .coalesced)
+        XCTAssertEqual(coordinator.request(source: .codex, onlyIfIdle: true), .alreadyInFlight)
+        XCTAssertTrue(coordinator.finish(source: .codex), "a provider update still earns a follow-up")
+        XCTAssertFalse(coordinator.finish(source: .codex))
+    }
+
     func testCoordinatorStartsImmediatelyWhenIdle() {
         var coordinator = SearchIngestCoordinator()
         XCTAssertEqual(coordinator.request(source: .codex), .startNow)

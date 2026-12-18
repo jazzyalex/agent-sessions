@@ -100,6 +100,7 @@ struct SessionArchiveInfo: Codable, Equatable {
     var cwd: String?
     var title: String?
     var estimatedEventCount: Int?
+    var estimatedStoredMessageCount: Int?
     var estimatedCommands: Int?
     var archiveSizeBytes: Int64?
 }
@@ -364,6 +365,7 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
             cwd: session.cwd,
             title: session.title,
             estimatedEventCount: session.eventCount,
+            estimatedStoredMessageCount: session.storedMessageCount,
             estimatedCommands: session.lightweightCommands,
             archiveSizeBytes: nil
         )
@@ -540,17 +542,26 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
             }
             let archivePath = archiveURL.path
             guard FileManager.default.fileExists(atPath: archivePath) else { continue }
+            var storedMessageCount = info.estimatedStoredMessageCount
+            var endTime = info.endTime
+            if source == .opencode, archiveURL.lastPathComponent == "opencode.db" {
+                guard case .found(let count, let updatedAt) =
+                    OpenCodeSqliteReader.archiveRevision(at: archiveURL, sessionID: id, immutable: true) else { continue }
+                storedMessageCount = count
+                endTime = updatedAt
+            }
 
             let placeholder = Session(
                 id: id,
                 source: source,
                 startTime: info.startTime,
-                endTime: info.endTime,
+                endTime: endTime,
                 model: info.model,
                 filePath: archivePath,
                 fileSizeBytes: (info.archiveSizeBytes.map { Int($0) }),
                 eventCount: info.estimatedEventCount ?? 0,
                 events: [],
+                storedMessageCount: storedMessageCount,
                 cwd: info.cwd,
                 repoName: nil,
                 lightweightTitle: info.title,
@@ -671,9 +682,20 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
     /// recorded copied primary for this saved session. A failed live artifact
     /// resolution alone is never proof that a file belongs to our archive.
     func isArchivedPrimary(session: Session) -> Bool {
-        guard let info = loadInfoIfExists(source: session.source, id: session.id),
+        isArchivedPrimary(source: session.source, id: session.id, url: URL(fileURLWithPath: session.filePath))
+    }
+
+    /// Classify the pathname before validation so a missing or replaced copy
+    /// can never be opened through a provider's live-store path.
+    func isManagedArchivePath(source: SessionSource, url: URL) -> Bool {
+        guard let root = sourceRoot(source)?.standardizedFileURL.path else { return false }
+        return url.standardizedFileURL.path.hasPrefix(root + "/")
+    }
+
+    func isArchivedPrimary(source: SessionSource, id: String, url: URL) -> Bool {
+        guard let info = loadInfoIfExists(source: source, id: id),
               let archived = archivedPrimaryPath(info: info) else { return false }
-        return archived.standardizedFileURL == URL(fileURLWithPath: session.filePath).standardizedFileURL
+        return archived.standardizedFileURL == url.standardizedFileURL
     }
 
     // MARK: - Cache
@@ -699,7 +721,20 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
             for dir in dirs {
                 guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
                 let id = dir.lastPathComponent
-                guard let info = loadInfoIfExists(source: source, id: id) else { continue }
+                guard var info = loadInfoIfExists(source: source, id: id) else { continue }
+                if info.source == .opencode, info.primaryRelativePath == "opencode.db", info.lastSyncAt != nil {
+                    // Saved Sessions needs the error even when automatic archive sync is disabled.
+                    // Derive it for display without rewriting metadata or touching the copy.
+                    let archived = archivedPrimaryPath(info: info).map {
+                        OpenCodeSqliteReader.archiveRevision(at: $0, sessionID: id, immutable: true)
+                    }
+                    if case .found = archived {
+                        // Keep the persisted sync status for a readable archive.
+                    } else {
+                        info.status = .error
+                        info.lastError = "Archived snapshot is incomplete; preserving it without publishing a fallback"
+                    }
+                }
                 map[key(source: source, id: id)] = info
             }
         }
@@ -1032,30 +1067,7 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
         // A saved successor remains authoritative even if the live source later
         // exposes only an older generation (including through a re-star).
         guard !wouldDowngradeDSHArchive(session) else { return }
-        let unit = Self.archiveUnit(for: session)
-        var info = SessionArchiveInfo(
-            sessionID: session.id,
-            source: session.source,
-            surface: session.surface,
-            upstreamPath: unit.root.path,
-            upstreamIsDirectory: unit.isDirectory,
-            primaryRelativePath: unit.primaryRelativePath,
-            pinnedAt: Date(),
-            lastSyncAt: nil,
-            lastUpstreamChangeAt: nil,
-            lastUpstreamSeenAt: nil,
-            upstreamMissing: false,
-            status: .staging,
-            lastError: nil,
-            startTime: session.startTime,
-            endTime: session.endTime,
-            model: session.model,
-            cwd: session.cwd,
-            title: session.title,
-            estimatedEventCount: session.eventCount,
-            estimatedCommands: session.lightweightCommands,
-            archiveSizeBytes: nil
-        )
+        var info = Self.archivePlaceholder(for: session)
 
         // If archive already exists, keep its identity and sync history, but let a
         // directory-artifact source advance its selected primary generation. DSH
@@ -1082,6 +1094,7 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
             existing.cwd = info.cwd
             existing.title = info.title
             existing.estimatedEventCount = info.estimatedEventCount
+            existing.estimatedStoredMessageCount = info.estimatedStoredMessageCount ?? existing.estimatedStoredMessageCount
             existing.estimatedCommands = info.estimatedCommands
             info = existing
         }
@@ -1125,6 +1138,7 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
             existing.cwd = info.cwd
             existing.title = info.title
             existing.estimatedEventCount = info.estimatedEventCount
+            existing.estimatedStoredMessageCount = info.estimatedStoredMessageCount ?? existing.estimatedStoredMessageCount
             existing.estimatedCommands = info.estimatedCommands
             info = existing
         }
@@ -1289,8 +1303,10 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
         var upstreamExists: Bool
         // A decoded copy of a compressed Codex rollout, removed when this sync ends.
         var decodedUpstreamCopy: URL?
+        var openCodeCopyDirectory: URL?
         defer {
             if let decodedUpstreamCopy { try? fm.removeItem(at: decodedUpstreamCopy) }
+            if let openCodeCopyDirectory { try? fm.removeItem(at: openCodeCopyDirectory) }
         }
         if let authorityToken,
            info.source == .cursor,
@@ -1318,6 +1334,14 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
         } else {
             upstreamURL = URL(fileURLWithPath: info.upstreamPath)
             upstreamExists = fm.fileExists(atPath: upstreamURL.path)
+        }
+        let isOpenCodeDatabase = info.source == .opencode && upstreamURL.lastPathComponent == "opencode.db"
+        if upstreamExists, isOpenCodeDatabase {
+            switch OpenCodeSqliteReader.archiveRevision(at: upstreamURL, sessionID: info.sessionID) {
+            case .found: break
+            case .absent: upstreamExists = false
+            case .unavailable: return
+            }
         }
         if !upstreamExists, info.source == .codex, CodexRolloutStorage.isStoredCompressed(upstreamURL) {
             if hasCompleteArchivedSnapshot(info: info),
@@ -1361,11 +1385,21 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
         Darwin.close(sourceDescriptor)
 
         guard upstreamExists else {
-            // Upstream missing: only a complete committed snapshot can become a
-            // final fallback. A directory alone is not proof that its manifest
-            // companions survived.
+            // A file-complete legacy OpenCode archive can still lack the row
+            // when it was copied before the live WAL was checkpointed.
             if archiveSessionDirectoryExists(source: info.source, id: info.sessionID) {
-                if hasCompleteArchivedSnapshot(info: info) {
+                var isComplete = hasCompleteArchivedSnapshot(info: info)
+                if isComplete, isOpenCodeDatabase {
+                    if let archived = archivedPrimaryPath(info: info),
+                       case .found(let count, let updatedAt) =
+                        OpenCodeSqliteReader.archiveRevision(at: archived, sessionID: info.sessionID, immutable: true) {
+                        info.estimatedStoredMessageCount = count
+                        info.endTime = updatedAt
+                    } else {
+                        isComplete = false
+                    }
+                }
+                if isComplete {
                     info.status = .final
                     info.lastError = nil
                 } else {
@@ -1377,6 +1411,28 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
             }
             log("sync upstream missing source=\(info.source.rawValue) id=\(info.sessionID) path=\(info.upstreamPath)")
             return
+        }
+
+        if isOpenCodeDatabase {
+            // Copy through SQLite so the manifest covers a self-contained view of
+            // committed pages, including writes that have only reached the WAL.
+            let directory = fm.temporaryDirectory
+                .appendingPathComponent("AgentSessions-OpenCode-Archive-\(UUID())", isDirectory: true)
+            try fm.createDirectory(at: directory, withIntermediateDirectories: false,
+                                   attributes: [.posixPermissions: 0o700])
+            openCodeCopyDirectory = directory
+            let snapshot = directory.appendingPathComponent("opencode.db")
+            let wal = URL(fileURLWithPath: upstreamURL.path + "-wal")
+            let modificationDates = [upstreamURL, wal].compactMap {
+                try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }
+            guard OpenCodeSqliteReader.makeArchiveCopy(from: upstreamURL, to: snapshot) else {
+                throw ArchiveManifestError.archiveSnapshotUnavailable(id: info.sessionID)
+            }
+            if let modifiedAt = modificationDates.max() {
+                try fm.setAttributes([.modificationDate: modifiedAt], ofItemAtPath: snapshot.path)
+            }
+            upstreamURL = snapshot
         }
 
         // A failed read of the committed archive is not evidence that it is
@@ -1466,6 +1522,16 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
             }
         }
 
+        func updateOpenCodeArchiveRevision(_ info: inout SessionArchiveInfo, at url: URL) throws {
+            guard isOpenCodeDatabase else { return }
+            guard case .found(let count, let updatedAt) =
+                OpenCodeSqliteReader.archiveRevision(at: url, sessionID: info.sessionID, immutable: true) else {
+                throw ArchiveManifestError.archiveSnapshotUnavailable(id: info.sessionID)
+            }
+            info.estimatedStoredMessageCount = count
+            info.endTime = updatedAt
+        }
+
         // Only surface the "Saving…" staging state when we actually need to copy.
         // Otherwise periodic sync checks can cause UI flicker even when nothing changes.
         let archiveIsComplete: Bool = {
@@ -1485,6 +1551,9 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
         }
 
         if isNoop {
+            if let archived = archivedPrimaryPath(info: info) {
+                try updateOpenCodeArchiveRevision(&info, at: archived)
+            }
             // No changes; maybe transition to final if quiet long enough. A verified
             // no-op also recovers from an earlier failed sync, so its message goes.
             try requireCurrentAuthority(authorityToken, sessionID: info.sessionID)
@@ -1544,6 +1613,8 @@ final class SessionArchiveManager: ObservableObject, @unchecked Sendable {
                 committedInfo.upstreamMissing = false
                 committedInfo.lastUpstreamChangeAt = committedInfo.lastSyncAt
                 committedInfo.archiveSizeBytes = try stagedSizeBytes(dataRoot: stagingDataRoot, manifest: snapshot)
+                try updateOpenCodeArchiveRevision(&committedInfo,
+                                                  at: stagingDataRoot.appendingPathComponent(info.primaryRelativePath))
 
                 try writeStagedArchiveFiles(at: stagingSessionRoot,
                                             info: committedInfo,

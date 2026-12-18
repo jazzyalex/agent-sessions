@@ -194,7 +194,7 @@ final class QuotaMeterPresentationCoordinator: ObservableObject {
         case .strip(let screenID):
             returnToBuiltinWhenBack = false
             if stripHidden { strip.dismiss() } else { strip.present(on: screenID) }
-            if wasWindow { AppWindowRouter.closeAgentCockpitWindow() }
+            AppWindowRouter.closeAgentCockpitWindow()
         case .floating:
             let switchedFromStrip: Bool
             if case .strip = decision { switchedFromStrip = true } else { switchedFromStrip = false }

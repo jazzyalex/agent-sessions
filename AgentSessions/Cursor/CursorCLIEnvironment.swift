@@ -77,6 +77,10 @@ struct CursorCLIEnvironment: CursorCLIEnvironmentProviding {
                 let versionCombined = [versionRes.stdout, versionRes.stderr]
                     .joined(separator: "\n")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                let firstLine = versionCombined.split(whereSeparator: \.isNewline).first?.lowercased()
+                if firstLine?.hasPrefix("grok ") == true {
+                    return .failure(.commandFailed("This executable is Grok Build. Open Grok Build and use /resume-cursor to import a legacy Cursor session."))
+                }
                 versionString = versionCombined.isEmpty ? "unknown" : versionCombined
             } else {
                 // Cursor CLI may exit non-zero for --version in supported install states
@@ -136,6 +140,7 @@ struct CursorCLIEnvironment: CursorCLIEnvironmentProviding {
             guard seen.insert(path).inserted else { continue }
             guard FileManager.default.isExecutableFile(atPath: path) else { continue }
             let url = URL(fileURLWithPath: path)
+            if url.resolvingSymlinksInPath().lastPathComponent == "agent-host" { continue }
             if firstExecutable == nil {
                 firstExecutable = url
             }

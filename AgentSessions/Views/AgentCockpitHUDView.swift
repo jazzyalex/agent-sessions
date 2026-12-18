@@ -924,12 +924,12 @@ private final class AgentCockpitHUDDerivedStateModel: ObservableObject {
 enum QuotaMeterSurface {
     case window
     /// Content only: no toolbar, window chrome or right-click controls; always dark;
-    /// counts as pinned for usage polling because the strip stays on screen.
+    /// keeps polling while the strip is presented, including when the notch is collapsed.
     case strip
 }
 
-/// The single owner of the usage models' cockpit signal and `Cockpit.hudOpen`. Every Quota
-/// Meter surface on screen registers under its own ID, so a rebuild, a handoff or a second
+/// The single owner of the usage models' cockpit signal and `Cockpit.hudOpen`. Each open Quota
+/// Meter surface registers under its own ID, so a rebuild, a handoff or a second
 /// surface can never clear or overwrite another surface's signal. Applies on the next
 /// run-loop turn, so a handoff (old surface out, new surface in) does not flash "hidden".
 @MainActor
@@ -955,9 +955,11 @@ enum QuotaMeterPollingRegistry {
         let signal = QuotaMeterPollingSignal.combine(Array(surfaces.values))
         guard signal != applied else { return }
         applied = signal
-        UserDefaults.standard.set(signal.visible, forKey: PreferencesKey.Cockpit.hudOpen)
-        CodexUsageModel.shared.setCockpitVisible(signal.visible, pinned: signal.pinned)
-        ClaudeUsageModel.shared.setCockpitVisible(signal.visible, pinned: signal.pinned)
+        UserDefaults.standard.set(signal.isOpen, forKey: PreferencesKey.Cockpit.hudOpen)
+        // Use the providers' existing background cadence for a readable meter, even unpinned.
+        let demand = signal.hasPollingDemand
+        CodexUsageModel.shared.setCockpitVisible(demand, pinned: demand)
+        ClaudeUsageModel.shared.setCockpitVisible(demand, pinned: demand)
     }
 }
 
@@ -1024,7 +1026,7 @@ struct AgentCockpitHUDView: View {
     @State private var compactToolbarRevealTask: Task<Void, Never>? = nil
     @State private var presentationState: HUDPresentationState = .empty
     @StateObject private var derivedState: AgentCockpitHUDDerivedStateModel
-    @State private var limitsContentHeight: CGFloat = 30
+    @State private var limitsContentHeight = LimitsContentHeightKey.Measurement()
 
     private let fullBodyMinHeight: CGFloat = 170
     private let compactBodyRowHeight: CGFloat = 31
@@ -1074,7 +1076,7 @@ struct AgentCockpitHUDView: View {
 
 
     private var measuredLimitsContentHeight: CGFloat {
-        return max(30, limitsContentHeight)
+        HUDLimitsContentHeight.clamped(limitsContentHeight.total, openCodeGoHeight: limitsContentHeight.openCodeGo)
     }
 
     /// Natural width of the compact limits row at the active font size. Drives the
@@ -1086,7 +1088,9 @@ struct AgentCockpitHUDView: View {
 
     @AppStorage(PreferencesKey.codexUsageEnabled) private var codexUsageEnabledForLimits: Bool = false
     @AppStorage(PreferencesKey.claudeUsageEnabled) private var claudeUsageEnabledForLimits: Bool = false
+    @AppStorage(PreferencesKey.openCodeGoUsageEnabled) private var openCodeGoUsageEnabledForLimits: Bool = false
     @AppStorage(PreferencesKey.Agents.antigravityEnabled) private var antigravityAgentEnabledForLimits = true
+    @AppStorage(PreferencesKey.Agents.openCodeEnabled) private var openCodeAgentEnabledForLimits: Bool = true
     @AppStorage(PreferencesKey.Agents.codexEnabled) private var codexAgentEnabledForLimits: Bool = true
     @AppStorage(PreferencesKey.Agents.claudeEnabled) private var claudeAgentEnabledForLimits: Bool = true
     @AppStorage(PreferencesKey.quotaMeterRunwayPresentation) private var runwayPresentationRaw = RunwayPresentation.fiveHour.rawValue
@@ -1122,10 +1126,6 @@ struct AgentCockpitHUDView: View {
         )
     }
 
-    private var pollingSurface: QuotaMeterPollingSignal.Surface {
-        surface == .strip ? .strip : .window(pinned: isPinned)
-    }
-
     var body: some View {
         let appAppearance = AppAppearance(rawValue: appAppearanceRaw) ?? .system
         Group {
@@ -1145,12 +1145,16 @@ struct AgentCockpitHUDView: View {
             activeCodex.setCockpitWindowVisible(true, consumerID: activeConsumerID)
             CodexUsageModel.shared.setAppActive(NSApp.isActive)
             ClaudeUsageModel.shared.setAppActive(NSApp.isActive)
-            QuotaMeterPollingRegistry.set(activeConsumerID, pollingSurface)
+            if surface == .strip {
+                QuotaMeterPollingRegistry.set(activeConsumerID, .strip)
+            }
         }
         .onDisappear {
             activeCodex.setCockpitWindowVisible(false, consumerID: activeConsumerID)
             activeCodex.setCockpitConsumerVisible(false, consumerID: activeConsumerID)
-            QuotaMeterPollingRegistry.set(activeConsumerID, nil)
+            if surface == .strip {
+                QuotaMeterPollingRegistry.set(activeConsumerID, nil)
+            }
             cancelCompactToolbarRevealTask()
             cancelCompactToolbarHideTask()
         }
@@ -1161,9 +1165,6 @@ struct AgentCockpitHUDView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             CodexUsageModel.shared.setAppActive(false)
             ClaudeUsageModel.shared.setAppActive(false)
-        }
-        .onChange(of: isPinned) { _, _ in
-            QuotaMeterPollingRegistry.set(activeConsumerID, pollingSurface)
         }
     }
 
@@ -1300,9 +1301,10 @@ struct AgentCockpitHUDView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: showsRightClickHint)
-        .onPreferenceChange(LimitsContentHeightKey.self) { height in
-            guard height.isFinite, height > 0 else { return }
-            limitsContentHeight = height
+        .onPreferenceChange(LimitsContentHeightKey.self) { measurement in
+            guard measurement.total.isFinite, measurement.total > 0,
+                  measurement.openCodeGo.isFinite else { return }
+            limitsContentHeight = measurement
         }
         .applyIf(true) { view in
             view.ignoresSafeArea(.container, edges: .top)
@@ -1608,6 +1610,7 @@ struct AgentCockpitHUDView: View {
         case .codex: return codexAgentEnabledForLimits && codexUsageEnabledForLimits
         case .claude: return claudeAgentEnabledForLimits && claudeUsageEnabledForLimits
         case .antigravity: return antigravityAgentEnabledForLimits
+        case .opencodeGo: return openCodeAgentEnabledForLimits && openCodeGoUsageEnabledForLimits
         }
     }
 
@@ -3644,10 +3647,17 @@ enum QuotaMeterWeeklyHeaderResolver {
 }
 
 private struct LimitsContentHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
+    struct Measurement: Equatable {
+        var total: CGFloat = 0
+        var openCodeGo: CGFloat = 0
+    }
 
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
+    static let defaultValue = Measurement()
+
+    static func reduce(value: inout Measurement, nextValue: () -> Measurement) {
+        let next = nextValue()
+        value.total = max(value.total, next.total)
+        value.openCodeGo = max(value.openCodeGo, next.openCodeGo)
     }
 }
 
@@ -4205,17 +4215,23 @@ private struct HUDLimitsRowsPanel: View {
     /// This surface's identity in the rate store's demand.
     @State private var rateSurfaceID = UUID()
     @ObservedObject private var antigravityQuotaStore = AntigravityQuotaStore.shared
+    @ObservedObject private var openCodeGoQuotaStore = OpenCodeGoQuotaStore.shared
     private let antigravityPaceStore = AntigravityPaceStore.shared
     @StateObject private var antigravityShimmer = RunwayShimmerTicker()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PreferencesKey.antigravityUsageEnabled) private var antigravityUsageEnabled = false
+    @AppStorage(PreferencesKey.openCodeGoUsageEnabled) private var openCodeGoUsageEnabled = false
     @AppStorage(PreferencesKey.Agents.antigravityEnabled) private var antigravityAgentEnabled = true
     @AppStorage(AntigravityCLISettings.Keys.binaryOverride) private var antigravityBinaryOverride = ""
 
     private var antigravityQuotaDemand: String? {
         guard quotaWindowVisible, providerShown(.antigravity), stripExpanded != false else { return nil }
         return antigravityBinaryOverride
+    }
+
+    private var openCodeGoQuotaDemand: Bool {
+        quotaWindowVisible && providerShown(.opencodeGo) && stripExpanded != false
     }
 
     /// Whether this surface draws OpenCode rates at all (Always Off, collapsed strip).
@@ -4238,6 +4254,7 @@ private struct HUDLimitsRowsPanel: View {
         case .codex: return codexAgentEnabled && codexUsageEnabled
         case .claude: return claudeAgentEnabled && claudeUsageEnabled
         case .antigravity: return antigravityAgentEnabled && antigravityUsageEnabled
+        case .opencodeGo: return openCodeAgentEnabled && openCodeGoUsageEnabled
         }
     }
 
@@ -4519,7 +4536,10 @@ private struct HUDLimitsRowsPanel: View {
         let rows = entries
         let showsAntigravity = providerShown(.antigravity)
         let antigravityGroups = showsAntigravity ? currentAntigravityGroups : []
-        let layout = rowLayout(for: rows, additionalRows: antigravityGroups.count)
+        let showsOpenCodeGo = providerShown(.opencodeGo)
+        let openCodeGoSnapshot = showsOpenCodeGo && openCodeGoQuotaStore.credentialVerified
+            ? openCodeGoQuotaStore.state.visibleSnapshot(at: Date()) : nil
+        let layout = rowLayout(for: rows, additionalRows: antigravityGroups.count + (openCodeGoSnapshot != nil ? 1 : 0))
         let presentation = RunwayPresentation.current(raw: runwayPresentationRaw)
         let openCodeGroup = OpenCodeHUDGroup.make(
             rows: activeRows,
@@ -4539,13 +4559,14 @@ private struct HUDLimitsRowsPanel: View {
                 && QuotaMeterProviderVisibility.isVisible(.antigravity, hiddenProvidersRaw: hiddenProvidersRaw),
             now: clockNow
         )
+        let hasProvidersBeforeGo = !rows.isEmpty || showsAntigravity || !antigravitySessions.isEmpty
         let observesAntigravityPace = AntigravityHUDSessions.observesPace(
             visibility: runwayVisibility, windowVisible: quotaWindowVisible, stripExpanded: stripExpanded)
         let antigravityDemand = observesAntigravityPace ? antigravitySessions.observedTranscripts : []
         Group {
             // Live session groups can render without account quotas. "Usage tracking is off" is about
             // quota sections, which the OpenCode group does not need.
-            if rows.isEmpty && openCodeGroup == nil && antigravitySessions.isEmpty && !showsAntigravity {
+            if rows.isEmpty && openCodeGroup == nil && antigravitySessions.isEmpty && !showsAntigravity && !showsOpenCodeGo {
                 emptyRow
             } else {
                 VStack(spacing: 0) {
@@ -4614,11 +4635,21 @@ private struct HUDLimitsRowsPanel: View {
                         }
                         antigravitySessionRows(antigravitySessions.ungrouped, overflow: antigravitySessions.overflowCount)
                     }
-                    // Last, and inside the measured region, so its height reaches
-                    // `limitsWindowHeight`.
+                    if showsOpenCodeGo {
+                        VStack(spacing: 0) {
+                            if hasProvidersBeforeGo { openCodeGoSeparator }
+                            openCodeGoRows(openCodeGoSnapshot, layout: layout)
+                            if !hasProvidersBeforeGo && openCodeGroup != nil { openCodeGoSeparator }
+                        }
+                        .background {
+                            GeometryReader { proxy in
+                                Color.clear.preference(key: LimitsContentHeightKey.self,
+                                                       value: .init(openCodeGo: proxy.size.height))
+                            }
+                        }
+                    }
                     if let openCodeGroup {
-                        HUDOpenCodeSessionsGroup(model: openCodeGroup,
-                                                showsGroupSeparator: !rows.isEmpty || showsAntigravity || !antigravitySessions.isEmpty)
+                        HUDOpenCodeSessionsGroup(model: openCodeGroup, showsGroupSeparator: hasProvidersBeforeGo)
                     }
                 }
             }
@@ -4627,7 +4658,7 @@ private struct HUDLimitsRowsPanel: View {
         .background(
             GeometryReader { proxy in
                 Color.clear
-                    .preference(key: LimitsContentHeightKey.self, value: proxy.size.height)
+                    .preference(key: LimitsContentHeightKey.self, value: .init(total: proxy.size.height))
             }
         )
         .onReceive(Self.clockTimer) { clockNow = $0 }
@@ -4653,11 +4684,18 @@ private struct HUDLimitsRowsPanel: View {
         .onChange(of: antigravityQuotaDemand, initial: true) { _, demand in
             antigravityQuotaStore.setDemand(rateSurfaceID, binaryOverride: demand)
         }
+        .onChange(of: openCodeGoQuotaDemand, initial: true) { _, enabled in
+            openCodeGoQuotaStore.setDemand(rateSurfaceID, enabled: enabled)
+        }
+        .onChange(of: openCodeGoUsageEnabled) { _, enabled in
+            if !enabled { openCodeGoQuotaStore.reset() }
+        }
         .onDisappear {
             rateStore.setDemand(rateSurfaceID, nil)
             antigravityPaceStore.setDemand(rateSurfaceID, [])
             antigravityShimmer.setActive(false)
             antigravityQuotaStore.setDemand(rateSurfaceID, binaryOverride: nil)
+            openCodeGoQuotaStore.setDemand(rateSurfaceID, enabled: false)
         }
     }
 
@@ -4796,6 +4834,117 @@ private struct HUDLimitsRowsPanel: View {
                 antigravitySessionRows(sessionsByGroup[group.id] ?? [])
             }
         }
+    }
+
+    private var openCodeGoSeparator: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: HUDLimitsContentHeight.openCodeGoSeparatorSpacing)
+            Rectangle().fill(Color.primary.opacity(0.18)).frame(height: HUDLimitsContentHeight.openCodeGoSeparatorRule)
+        }
+    }
+
+    @ViewBuilder
+    private func openCodeGoRows(_ snapshot: OpenCodeGoQuotaSnapshot?, layout: RowLayout) -> some View {
+        if let snapshot {
+            if case .retrying(let cached, let error) = openCodeGoQuotaStore.state {
+                let age = max(0, Int(clockNow.timeIntervalSince(cached.observedAt) / 60))
+                Text("Last read \(age) min ago · retrying")
+                    .font(.system(size: QuotaMeterTextMetrics.runwayFontSize(enlarged: quotaMeterEnlarged),
+                                  weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .lineLimit(1)
+                    .frame(height: HUDLimitsContentHeight.openCodeGoRetryHeight(enlarged: quotaMeterEnlarged))
+                    .help(Text(error.message))
+            }
+
+            HUDLimitsProviderText(
+                quotas: .openCodeGo(snapshot),
+                mode: mode,
+                showProjection: false,
+                alignColumns: layout.alignColumns,
+                weeklyGrid: layout.weeklyGrid,
+                reserveProjectionSlot: layout.reserveProjectionSlot,
+                enlarged: quotaMeterEnlarged,
+                now: clockNow
+            )
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+            .allowsTightening(true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .frame(height: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(Text(verbatim: "OpenCode Go"))
+            .help(Text(verbatim: "OpenCode Go"))
+
+            if let monthly = snapshot.monthly {
+                let left = Double(monthly.remainingPercent)
+                let pctColor: Color = (stripExpanded != nil && left >= 30) ? QuotaStripPalette.healthy : hudPctColor(left)
+                let resetText = monthly.futureReset(at: clockNow).flatMap {
+                    formatUsageMonthlyResetLabel($0)
+                }
+                HStack(spacing: 0) {
+                    Text("Mo:", comment: "Monthly quota window label in Quota Meter, shown before the OpenCode Go monthly percentage. Keep it as short as the 5h and Wk labels.")
+                        .foregroundStyle(.secondary)
+                    Text(verbatim: " ")
+                    Text(verbatim: monthly.compactPercentLabel(showUsed: mode == .used))
+                        .foregroundStyle(pctColor)
+                    if let resetText {
+                        Text(verbatim: " · ↻ \(resetText)")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: QuotaMeterTextMetrics.providerFontSize(enlarged: quotaMeterEnlarged),
+                              weight: .medium, design: .monospaced))
+                .lineLimit(1)
+                .padding(.leading, 36)
+                .padding(.trailing, 14)
+                .frame(height: HUDLimitsContentHeight.openCodeGoMonthlyRow)
+                .padding(.bottom, HUDLimitsContentHeight.openCodeGoMonthlyPadding)
+                .accessibilityElement(children: .combine)
+            }
+        } else {
+            HStack(spacing: 8) {
+                HUDLimitsProviderIcon(provider: .opencodeGo)
+                switch openCodeGoQuotaStore.state {
+                case _ where !openCodeGoQuotaStore.credentialVerified || openCodeGoQuotaStore.refreshing:
+                    HUDLimitsLoadingSpinner()
+                    Text("Reading quota…")
+                case .loading:
+                    HUDLimitsLoadingSpinner()
+                    Text("Reading quota…")
+                case .unavailable(let error), .retrying(_, let error):
+                    Text(error.message).help(Text(error.message))
+                case .ready:
+                    Text("OpenCode Go quota is stale. Refresh to see current balances.")
+                }
+                Spacer(minLength: 0)
+                Button { openCodeGoQuotaStore.refresh() } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                .help("Refresh OpenCode Go quota")
+                .accessibilityLabel("Refresh OpenCode Go quota")
+                .disabled(openCodeGoQuotaStore.refreshing)
+            }
+            .font(.system(size: QuotaMeterTextMetrics.providerFontSize(enlarged: quotaMeterEnlarged),
+                          weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
+            .padding(.horizontal, 14)
+            .frame(height: QuotaMeterTextMetrics.providerRowHeight(enlarged: quotaMeterEnlarged))
+        }
+    }
+
+    private func formatUsageMonthlyResetLabel(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale.current
+        formatter.setLocalizedDateFormatFromTemplate("MMM d")
+        return formatter.string(from: date)
     }
 
     private var maximumAntigravityPace: Double {
@@ -5931,7 +6080,7 @@ private func formatTokenRatePerHour(_ perHour: Double) -> String {
 /// limit columns by the same ratio so Standard stays tight while Enlarged grows the
 /// columns to match the larger text. The compact window then hugs whichever width
 /// results (see HUDLimitsColumnLayout.compactContentWidth).
-private enum QuotaMeterTextMetrics {
+enum QuotaMeterTextMetrics {
     static func providerFontSize(enlarged: Bool) -> CGFloat { enlarged ? 13 : 12 }
     static func runwayFontSize(enlarged: Bool) -> CGFloat { enlarged ? 12 : 11 }
     static func providerRowHeight(enlarged: Bool) -> CGFloat { enlarged ? 32 : 30 }
@@ -6276,6 +6425,8 @@ private struct HUDLimitsProviderIcon: View {
         switch provider {
         case .codex:
             HUDMonochromeAgentIcon(assetName: "FooterIconCodex")
+        case .opencodeGo:
+            HUDMonochromeAgentIcon(assetName: "FooterIconOpenCode")
         case .claude, .antigravity:
             Image(provider == .claude ? .footerIconClaude : .footerIconAntigravity)
                 .renderingMode(.original)
@@ -6349,11 +6500,13 @@ private enum HUDLimitsQuotaRow {
     enum Window {
         case tracked(left: Int, reset: String, source: UsageTrackingSource)
         case antigravity(AntigravityQuotaSnapshot.Bucket)
+        case openCodeGo(OpenCodeGoQuotaSnapshot.Meter)
 
         var remainingPercent: Double {
             switch self {
             case .tracked(let left, _, _): return Double(left)
             case .antigravity(let bucket): return bucket.remainingFraction * 100
+            case .openCodeGo(let meter): return Double(meter.remainingPercent)
             }
         }
 
@@ -6376,6 +6529,11 @@ private enum HUDLimitsQuotaRow {
                 let formatted = formatReset(bucket.futureReset(at: now), kind: kind, now: now)
                 let reset = "↻ \(formatted ?? "—")"
                 return kind == "5h" ? "5h \(reset)" : reset
+            case .openCodeGo(let meter):
+                guard meter.showsReset else { return nil }
+                let formatted = formatReset(meter.futureReset(at: now), kind: kind, now: now)
+                let reset = "↻ \(formatted ?? "—")"
+                return kind == "5h" ? "5h \(reset)" : reset
             }
         }
 
@@ -6386,17 +6544,27 @@ private enum HUDLimitsQuotaRow {
 
     case tracked(HUDLimitsProviderEntry)
     case antigravity(AntigravityQuotaSnapshot.Group)
+    case openCodeGo(OpenCodeGoQuotaSnapshot)
 
     var tracked: HUDLimitsProviderEntry? {
         if case .tracked(let entry) = self { return entry }
         return nil
     }
 
-    var provider: QuotaMeterProvider { tracked?.provider ?? .antigravity }
+    var provider: QuotaMeterProvider {
+        switch self {
+        case .tracked(let entry): return entry.provider
+        case .antigravity: return .antigravity
+        case .openCodeGo: return .opencodeGo
+        }
+    }
 
     var groupLabel: String? {
-        if case .antigravity(let group) = self { return group.compactLabel }
-        return nil
+        switch self {
+        case .tracked: return nil
+        case .antigravity(let group): return group.compactLabel
+        case .openCodeGo: return "Go"
+        }
     }
 
     func window(_ window: AntigravityQuotaSnapshot.Bucket.Window) -> Window? {
@@ -6412,6 +6580,11 @@ private enum HUDLimitsQuotaRow {
             }
         case .antigravity(let group):
             return group.bucket(for: window).map(Window.antigravity)
+        case .openCodeGo(let snapshot):
+            switch window {
+            case .fiveHour: return snapshot.rolling.map(Window.openCodeGo)
+            case .weekly: return snapshot.weekly.map(Window.openCodeGo)
+            }
         }
     }
 }
@@ -6453,7 +6626,7 @@ private struct HUDLimitsProviderText: View {
 
     @ViewBuilder
     private var fiveHourAbsentLabel: some View {
-        if quotas.provider == .antigravity {
+        if quotas.provider == .antigravity || quotas.provider == .opencodeGo {
             Text(verbatim: "5h: —")
         } else if suspect {
             Text("5h: \(UsageLimitAbsenceCopy.localizedLabel(suspect: true))")
@@ -6468,6 +6641,9 @@ private struct HUDLimitsProviderText: View {
         guard !window.isStale else { return "--" }
         if case .antigravity(let bucket) = window {
             return bucket.compactPercentLabel(showUsed: mode == .used)
+        }
+        if case .openCodeGo(let meter) = window {
+            return meter.compactPercentLabel(showUsed: mode == .used)
         }
         let left = Int(min(100, max(0, window.remainingPercent)).rounded())
         return "\(mode.numericPercent(fromLeft: left))%"

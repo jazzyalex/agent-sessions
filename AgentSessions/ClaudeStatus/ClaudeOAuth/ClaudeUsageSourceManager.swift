@@ -48,6 +48,57 @@ actor ClaudeUsageSourceManager {
         case credentialWatch
     }
 
+    /// Process-local transport state survives replacement of the source manager.
+    final class OAuthRetryState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var owner: UUID?
+        private var readOwner: UUID?
+        private var rejected: Set<String> = []
+        private var deadline: Date?
+
+        func claim() -> UUID {
+            lock.withLock {
+                let id = UUID()
+                owner = id
+                return id
+            }
+        }
+
+        func retire(_ id: UUID) {
+            lock.withLock { if owner == id { owner = nil } }
+        }
+
+        func owns(_ id: UUID) -> Bool { lock.withLock { owner == id } }
+        func hasRejection(_ hash: String) -> Bool { lock.withLock { rejected.contains(hash) } }
+        var retryDeadline: Date? { lock.withLock { deadline } }
+
+        func beginRead(owner id: UUID) -> Bool {
+            lock.withLock {
+                guard owner == id, readOwner == nil, (deadline ?? .distantPast) <= Date() else { return false }
+                readOwner = id
+                return true
+            }
+        }
+
+        func finishRead(owner id: UUID, rejectedHash: String? = nil, rateLimitUntil: Date? = nil) {
+            lock.withLock {
+                guard readOwner == id else { return }
+                if let rejectedHash { rejected.insert(rejectedHash) }
+                if let rateLimitUntil { deadline = max(deadline ?? rateLimitUntil, rateLimitUntil) }
+                readOwner = nil
+            }
+        }
+
+        func accept(_ hash: String, owner id: UUID) {
+            lock.withLock {
+                guard owner == id else { return }
+                rejected.remove(hash)
+                deadline = nil
+            }
+        }
+
+    }
+
     // MARK: - Thresholds
 
     private static let refreshInterval: TimeInterval = 60             // 60 seconds (OAuth + Web)
@@ -80,8 +131,17 @@ actor ClaudeUsageSourceManager {
     private var snapshotHandler: SnapshotHandler?
     private var availabilityHandler: AvailabilityHandler?
 
-    private let tokenResolver = ClaudeOAuthTokenResolver()
-    private let usageClient = ClaudeOAuthUsageClient()
+    private let tokenResolver: ClaudeOAuthTokenResolver
+    private let oauth: OAuthOperations
+
+    struct OAuthOperations {
+        let resolve: @Sendable () async -> ClaudeOAuthTokenResolver.ResolvedToken?
+        let invalidate: @Sendable () async -> Void
+        let fetch: @Sendable (String, ClaudeOAuthUsageClient.FetchPolicy) async throws -> ClaudeOAuthUsageClient.Reading?
+        let refreshCredential: @Sendable () async -> ClaudeDelegatedTokenRefresh.RefreshResult
+        let probeCLI: @Sendable () async -> CLIAuthStatus
+        let tokenEvidence: (@Sendable () async -> KeychainRead)?
+    }
     private let store: ClaudeUsageSnapshotStore
     private var tmuxAdapter: ClaudeTmuxUsageFallbackAdapter?
 
@@ -317,7 +377,27 @@ actor ClaudeUsageSourceManager {
 
     init(store: ClaudeUsageSnapshotStore = ClaudeUsageSnapshotStore(),
          oauthOwnerResolver: (@Sendable () async -> String?)? = nil,
-         refreshScheduler: @escaping RefreshScheduler = ClaudeUsageSourceManager.scheduleRefresh) {
+         refreshScheduler: @escaping RefreshScheduler = ClaudeUsageSourceManager.scheduleRefresh,
+         oauth: OAuthOperations? = nil,
+         oauthRetryState: OAuthRetryState = OAuthRetryState()) {
+        let resolver = ClaudeOAuthTokenResolver()
+        self.tokenResolver = resolver
+        self.oauthRetryState = oauthRetryState
+        self.oauthRetryOwner = oauthRetryState.claim()
+        if let oauth {
+            self.oauth = oauth
+        } else {
+            let client = ClaudeOAuthUsageClient()
+            let delegatedRefresh = ClaudeDelegatedTokenRefresh()
+            self.oauth = OAuthOperations(
+                resolve: { await resolver.resolve() },
+                invalidate: { await resolver.invalidateCache() },
+                fetch: { try await client.fetch(token: $0, policy: $1) },
+                refreshCredential: { await delegatedRefresh.attemptRefresh() },
+                probeCLI: { await CLIAuthStatusProbe.probeClaudeAuthStatus() },
+                tokenEvidence: nil
+            )
+        }
         self.store = store
         self.oauthOwnerResolver = oauthOwnerResolver
         self.refreshScheduler = refreshScheduler
@@ -395,15 +475,23 @@ actor ClaudeUsageSourceManager {
     }
 
     private var visibilityContext = OAuthVisibilityContext()
+    private var tmuxVisibilityUpdateTask: Task<Void, Never>?
     private var visible: Bool { visibilityContext.effectiveVisible }
 
     // OAuth
     private var oauthFailureCount = 0
+    private var oauthFetchGeneration: UInt64 = 0
+    private var oauthReadTask: Task<ClaudeOAuthUsageClient.Reading?, Error>?
+    private let oauthRetryState: OAuthRetryState
+    private let oauthRetryOwner: UUID
+    private var pendingOAuthReload: Bool?
+    private var delegatedRefreshTask: Task<ClaudeDelegatedTokenRefresh.RefreshResult, Never>?
+    private var servedRejectedCacheUntil: Date?
     private var usingTmuxFallback = false
     private var lastOAuthSnapshot: ClaudeLimitSnapshot?
     private(set) var lastRawOAuthPayload: String?
     private var refreshTask: Task<Void, Never>?
-    private var oauthRateLimitRetryDeadline: Date?
+    private var oauthRateLimitRetryDeadline: Date? { oauthRetryState.retryDeadline }
     private var shouldRun = false
     private var startedAt: Date?
     /// When delegated CLI token refresh was last attempted. Throttled, NOT a
@@ -449,9 +537,6 @@ actor ClaudeUsageSourceManager {
     private var lastFailureFingerprint: ClaudeCredentialFingerprint.Fingerprint?
     private var credentialWatchTask: Task<Void, Never>?
 
-    // Delegated refresh
-    private let delegatedRefresh = ClaudeDelegatedTokenRefresh()
-
     // Web API
     private let webCookieResolver = ClaudeWebCookieResolver()
     private let webUsageClient = ClaudeWebUsageClient()
@@ -487,6 +572,9 @@ actor ClaudeUsageSourceManager {
         self.availabilityHandler = availabilityHandler
         self.shouldRun = true
         lifecycleGeneration &+= 1
+        oauthFetchGeneration &+= 1
+        oauthReadTask?.cancel()
+        oauthReadTask = nil
         self.startedAt = Date()
         let lifecycle = lifecycleGeneration
 
@@ -496,7 +584,7 @@ actor ClaudeUsageSourceManager {
         if mode == .auto || mode == .oauthOnly {
             if let oauthOwnerResolver {
                 currentOAuthOwner = await oauthOwnerResolver()
-            } else if let resolved = await tokenResolver.resolve() {
+            } else if let resolved = await oauth.resolve() {
                 currentOAuthOwner = Self.oauthOwner(resolved.token)
             }
         }
@@ -518,7 +606,18 @@ actor ClaudeUsageSourceManager {
 
         switch mode {
         case .auto, .oauthOnly:
-            scheduleOAuthRefresh(delay: 0)
+            let delay = max(0, oauthRateLimitRetryDeadline?.timeIntervalSinceNow ?? 0)
+            if delay > 0 {
+                availabilityHandler(ClaudeServiceAvailability(
+                    cliUnavailable: false, tmuxUnavailable: false,
+                    transientReason: Self.rateLimitedReason, captionOnly: true
+                ))
+                if mode == .auto, webApiEnabled {
+                    usingWebFallback = true
+                    scheduleWebRefresh(delay: 0)
+                }
+            }
+            scheduleOAuthRefresh(delay: delay)
         case .tmuxOnly:
             await activateTmuxFallback(reason: "tmuxOnly mode")
         case .webOnly:
@@ -527,9 +626,20 @@ actor ClaudeUsageSourceManager {
         }
     }
 
+    nonisolated func retireOAuthTransport() {
+        oauthRetryState.retire(oauthRetryOwner)
+    }
+
     func stop() async {
+        retireOAuthTransport()
         shouldRun = false
         lifecycleGeneration &+= 1
+        oauthFetchGeneration &+= 1
+        oauthReadTask?.cancel()
+        oauthReadTask = nil
+        delegatedRefreshTask?.cancel()
+        delegatedRefreshTask = nil
+        pendingOAuthReload = nil
         invalidateWebRequest()
         refreshTask?.cancel()
         refreshTask = nil
@@ -558,10 +668,7 @@ actor ClaudeUsageSourceManager {
         )
 
         if usingTmuxFallback || mode == .tmuxOnly {
-            let adapter = tmuxAdapter
-            Task.detached {
-                await adapter?.setVisibility(menuVisible: menuVisible, stripVisible: stripVisible, appIsActive: appIsActive)
-            }
+            forwardTmuxVisibility()
             if shouldRetryOAuth {
                 wakeOAuthForVisibleTransition()
             }
@@ -578,8 +685,8 @@ actor ClaudeUsageSourceManager {
         }
     }
 
-    func refreshNow() async {
-        if usingTmuxFallback || mode == .tmuxOnly {
+    func refreshNow(userInitiated: Bool = true) async {
+        if mode == .tmuxOnly || (usingTmuxFallback && !userInitiated) {
             await tmuxAdapter?.refreshNow()
             return
         }
@@ -587,19 +694,11 @@ actor ClaudeUsageSourceManager {
             await performWebFetch()
             return
         }
-        // Bypass credential gate — cancel watch and retry OAuth immediately.
-        // Invalidate the 10-minute token cache first so a user-initiated refresh
-        // re-reads the keychain and picks up a just-run `claude auth login`
-        // without needing an app relaunch.
+        guard !Self.shouldPreserveRateLimitRetry(deadline: oauthRateLimitRetryDeadline, now: Date()) else { return }
         credentialWatchTask?.cancel()
         credentialWatchTask = nil
-        // Clear the delegated-refresh throttle too: a user-initiated refresh (or
-        // a wake, which routes here) is an explicit "try everything now", so a
-        // still-401 token should re-attempt the CLI refresh at once rather than
-        // wait out the throttle window.
-        lastDelegatedRefreshAt = nil
-        await tokenResolver.invalidateCache()
-        await performOAuthFetch()
+        if userInitiated { lastDelegatedRefreshAt = nil }
+        await performOAuthFetch(userRetry: userInitiated, reloadCredential: true)
     }
 
     // MARK: - OAuth Fetch Loop
@@ -608,25 +707,113 @@ actor ClaudeUsageSourceManager {
         refreshTask?.cancel()
         guard shouldRun else { return }
 
-        refreshTask = refreshScheduler(delay) { [weak self] in
-            await self?.performOAuthFetch()
+        refreshTask = refreshScheduler(min(delay, 24 * 60 * 60)) { [weak self] in
+            await self?.runScheduledOAuthRefresh()
         }
     }
 
-    private func performOAuthFetch() async {
-        guard shouldRun else { return }
+    private func runScheduledOAuthRefresh() async {
+        guard shouldRun, !Task.isCancelled else { return }
+        refreshTask = nil
+        if let deadline = oauthRateLimitRetryDeadline, deadline > Date() {
+            scheduleOAuthRefresh(delay: deadline.timeIntervalSinceNow)
+            return
+        }
+        await performOAuthFetch(reloadCredential: oauthRateLimitRetryDeadline != nil)
+    }
 
-        guard let resolved = await tokenResolver.resolve() else {
+    private func oauthFetchIsCurrent(_ generation: UInt64) -> Bool {
+        shouldRun && generation == oauthFetchGeneration && oauthRetryState.owns(oauthRetryOwner)
+    }
+
+    private func performOAuthFetch(userRetry: Bool = false, reloadCredential: Bool = false,
+                                   permitRotation: Bool = true) async {
+        guard shouldRun, !Task.isCancelled, oauthRetryState.owns(oauthRetryOwner),
+              !Self.shouldPreserveRateLimitRetry(deadline: oauthRateLimitRetryDeadline, now: Date()) else { return }
+        if reloadCredential || userRetry {
+            pendingOAuthReload = userRetry || pendingOAuthReload == true
+        }
+        guard oauthReadTask == nil else { return }
+
+        oauthFetchGeneration &+= 1
+        let generation = oauthFetchGeneration
+        var retryScheduled = false
+        defer { finishOAuthFetch(generation, drainPending: !retryScheduled) }
+        if pendingOAuthReload != nil { await oauth.invalidate() }
+        let resolved = await oauth.resolve()
+        guard oauthFetchIsCurrent(generation) else { return }
+        guard let resolved else {
+            pendingOAuthReload = nil
             os_log("ClaudeOAuth: no token available", log: log, type: .info)
-            await handleOAuthFailure(reason: "no token")
+            await handleOAuthFailure(reason: "no token", generation: generation)
             return
         }
         currentOAuthOwner = Self.oauthOwner(resolved.token)
         let owner = currentOAuthOwner
         if let previous = lastOAuthSnapshot, !snapshotIsCurrent(previous) { lastOAuthSnapshot = nil }
 
+        guard oauthRetryState.beginRead(owner: oauthRetryOwner) else {
+            retryScheduled = true
+            scheduleOAuthRefresh(delay: max(1, oauthRateLimitRetryDeadline?.timeIntervalSinceNow ?? 0))
+            return
+        }
+        // Credential lookup can be pre-empted by a wake. Only the request
+        // that claims the transport lease consumes an explicit Retry.
+        let userRetry = pendingOAuthReload == true
+        pendingOAuthReload = nil
+        let tokenHash = Self.tokenFingerprint(resolved.token)
+        let wasRejected = oauthRetryState.hasRejection(tokenHash)
+        let policy: ClaudeOAuthUsageClient.FetchPolicy = wasRejected
+            ? (userRetry ? .networkOnly : .cacheOnly) : .cacheThenNetwork
+        // Serialize client reads so a second automatic trigger cannot send
+        // another request before the first response records a 401 or 429.
+        let fetch = oauth.fetch
+        let retryState = oauthRetryState
+        let transportOwner = oauthRetryOwner
+        let task = Task {
+            // Record server guards on the transport lease. Its result can
+            // arrive after the source manager has been retired by a toggle.
+            do {
+                try Task.checkCancellation()
+                let reading = try await fetch(resolved.token, policy)
+                retryState.finishRead(owner: transportOwner)
+                return reading
+            } catch {
+                switch error {
+                case ClaudeOAuthUsageClientError.unauthorized:
+                    retryState.finishRead(owner: transportOwner, rejectedHash: tokenHash)
+                case ClaudeOAuthUsageClientError.rateLimited(let retryAfter):
+                    retryState.finishRead(owner: transportOwner, rateLimitUntil: Date().addingTimeInterval(retryAfter + 10))
+                default:
+                    retryState.finishRead(owner: transportOwner)
+                }
+                throw error
+            }
+        }
+        oauthReadTask = task
+        let result = await task.result
+        guard oauthFetchIsCurrent(generation) else { return }
+        // A usable network response owns its recovery through publication and
+        // fallback teardown. Local cache or failure recovery can be superseded.
+        switch result {
+        case .success(let reading) where reading?.fromCache == false:
+            break
+        default:
+            oauthReadTask = nil
+        }
+
         do {
-            let (raw, bodyHash, rawBody, fromCache, fetchedAt) = try await usageClient.fetch(token: resolved.token)
+            guard let (raw, bodyHash, rawBody, fromCache, fetchedAt) = try result.get() else {
+                os_log("ClaudeOAuth: skipping HTTP for previously rejected token", log: log, type: .info)
+                await recoverRejectedOAuthToken(tokenHash, generation: generation, permitRotation: permitRotation)
+                return
+            }
+            if wasRejected, fromCache {
+                let cached = Self.normalizedOAuthSnapshot(raw, bodyHash: bodyHash, fromCache: true, fetchedAt: fetchedAt)
+                await recoverRejectedOAuthToken(tokenHash, generation: generation,
+                                                permitRotation: permitRotation, cached: cached)
+                return
+            }
             // Claim this verdict before any success-path suspension or state reset.
             // A newer failure/success that starts while normalization, persistence,
             // fallback teardown, or the CLI advisory awaits must win.
@@ -634,18 +821,25 @@ actor ClaudeUsageSourceManager {
             lastRawOAuthPayload = rawBody
             guard var snapshot = Self.normalizedOAuthSnapshot(raw, bodyHash: bodyHash, fromCache: fromCache, fetchedAt: fetchedAt) else {
                 os_log("ClaudeOAuth: normalizer returned nil (empty payload)", log: log, type: .error)
-                await handleOAuthFailure(reason: "empty payload")
+                await handleOAuthFailure(reason: "empty payload", generation: generation)
                 return
             }
             guard owner == currentOAuthOwner else { return }
             snapshot.ownership = owner
+            if !fromCache {
+                // Commit the transport verdict before merging or saving can
+                // suspend, so a newer trigger cannot revive rejection on cache hit.
+                oauthRetryState.accept(tokenHash, owner: oauthRetryOwner)
+            }
+            servedRejectedCacheUntil = nil
             // The network response already proved recovery. Retire the old
             // publication-only timer before the merge's first await; otherwise
             // it can advance authGeneration while store.load() is suspended and
             // make this newer success drop itself as stale.
             cancelAccountUnavailableEscalation()
             snapshot = await mergeMissingFiveHourWindowIfNeeded(snapshot)
-            guard Self.verdictIsCurrent(captured: gen, current: authGeneration) else {
+            guard oauthFetchIsCurrent(generation),
+                  Self.verdictIsCurrent(captured: gen, current: authGeneration) else {
                 os_log("ClaudeOAuth: dropping stale success before state reset", log: log, type: .info)
                 return
             }
@@ -653,7 +847,6 @@ actor ClaudeUsageSourceManager {
             // Success — reset all failure state
             let recoveredFromFailure = oauthFailureCount > 0
             oauthFailureCount = 0
-            oauthRateLimitRetryDeadline = nil
             lastDelegatedRefreshAt = nil
             last401ImmediateRetryTokenHash = nil
             first401At = nil
@@ -665,6 +858,7 @@ actor ClaudeUsageSourceManager {
             credentialWatchTask = nil
             lastOAuthSnapshot = snapshot
             await store.save(snapshot)
+            guard oauthFetchIsCurrent(generation) else { return }
 
             // F5: a failure→success transition may mean the user just re-logged in.
             // Drop the throttled CLI-status cache so the authoritative probe below
@@ -684,6 +878,7 @@ actor ClaudeUsageSourceManager {
                 await deactivateTmuxFallback()
             }
 
+            guard oauthFetchIsCurrent(generation) else { return }
             publish(snapshot)
             // The OAuth token still fetches, but the CLI may have been logged out
             // live. Consult the THROTTLED authoritative status probe — but a healthy
@@ -694,7 +889,8 @@ actor ClaudeUsageSourceManager {
             // I2: if a newer verdict computation started while we were suspended on
             // the probe above, drop this now-stale write instead of clobbering it.
             // The newer computation owns the next-refresh scheduling too.
-            guard Self.verdictIsCurrent(captured: gen, current: authGeneration) else {
+            guard oauthFetchIsCurrent(generation),
+                  Self.verdictIsCurrent(captured: gen, current: authGeneration) else {
                 os_log("ClaudeOAuth: dropping stale success-path auth verdict (newer computation started)",
                        log: log, type: .info)
                 return
@@ -716,58 +912,12 @@ actor ClaudeUsageSourceManager {
             scheduleOAuthRefresh(delay: Self.refreshInterval)
 
         } catch ClaudeOAuthUsageClientError.unauthorized {
-            oauthRateLimitRetryDeadline = nil
-            os_log("ClaudeOAuth: 401, invalidating token cache", log: log, type: .info)
-            await tokenResolver.invalidateCache()
-
-            // Fast path: the CLI may have refreshed the Keychain while we held a
-            // cached copy. A different token now in the Keychain means the 401 was
-            // about a token that no longer exists — retry with the fresh one now
-            // (sub-second) instead of delegating/credential-gating (minutes).
-            let failedHash = Self.tokenFingerprint(resolved.token)
-            if let fresh = await tokenResolver.resolve() {
-                let freshHash = Self.tokenFingerprint(fresh.token)
-                if Self.shouldRetry401WithFreshToken(failedHash: failedHash,
-                                                     freshHash: freshHash,
-                                                     alreadyRetriedHash: last401ImmediateRetryTokenHash) {
-                    last401ImmediateRetryTokenHash = freshHash
-                    os_log("ClaudeOAuth: Keychain token changed since resolve — retrying 401 immediately with fresh token",
-                           log: log, type: .info)
-                    await performOAuthFetch()
-                    return
-                }
-            }
-
-            // Attempt delegated refresh, throttled — NOT once-until-relaunch.
-            // Re-attempting after the interval is what lets a wedged expired
-            // token recover from a valid CLI without a process restart.
-            if Self.shouldAttemptDelegatedRefresh(lastAt: lastDelegatedRefreshAt,
-                                                  now: Date(),
-                                                  interval: Self.delegatedRefreshRetryInterval) {
-                lastDelegatedRefreshAt = Date()
-                os_log("ClaudeOAuth: attempting delegated token refresh via CLI", log: log, type: .info)
-                let result = await delegatedRefresh.attemptRefresh()
-                if case .refreshed = result {
-                    os_log("ClaudeOAuth: delegated refresh succeeded, retrying OAuth", log: log, type: .info)
-                    await tokenResolver.invalidateCache()
-                    await performOAuthFetch()
-                    return
-                }
-                os_log("ClaudeOAuth: delegated refresh result = no change, entering credential-gated mode",
-                       log: log, type: .info)
-            }
-            // classifyAndPublishAuthState (invoked first inside handleOAuthFailure)
-            // is now the single 401 publisher — debounced via first401At. The old
-            // immediate CLI-auth-required emit (stale login hint that bypassed the
-            // debounce) has been removed. The rejected token's fingerprint rides
-            // along so the idle-aware routing can tell "the same lapsed token
-            // keeps failing" (calm) from "a fresh token still fails" (alarm).
-            await handleOAuthFailure(reason: "401 unauthorized",
-                                     failedTokenHash: Self.tokenFingerprint(resolved.token))
+            guard oauthFetchIsCurrent(generation) else { return }
+            await recoverRejectedOAuthToken(tokenHash, generation: generation, permitRotation: permitRotation)
 
         } catch ClaudeOAuthUsageClientError.rateLimited(let retryAfter) {
+            guard oauthFetchIsCurrent(generation) else { return }
             let delay = retryAfter + 10
-            oauthRateLimitRetryDeadline = Date().addingTimeInterval(delay)
             os_log("ClaudeOAuth: rate limited, retrying in %.0fs", log: log, type: .info, delay)
             let replacedAccountUnavailable = endAccountUnavailableEpisodeForTransientFailure()
             if !replacedAccountUnavailable {
@@ -798,7 +948,7 @@ actor ClaudeUsageSourceManager {
                 }
                 // Have cached data — just wait, don't fall back
                 scheduleOAuthRefresh(delay: delay)
-            } else if var persisted = await store.load(), snapshotIsCurrent(persisted),
+            } else if var persisted = await store.load(), oauthFetchIsCurrent(generation), snapshotIsCurrent(persisted),
                       Date().timeIntervalSince(persisted.fetchedAt) < Self.cacheHardExpire {
                 // No in-memory snapshot but the persistent store has one within
                 // the hard-expire window. Serve it as stale rather than falling
@@ -818,7 +968,7 @@ actor ClaudeUsageSourceManager {
                     scheduleWebRefresh(delay: 0)
                 }
                 scheduleOAuthRefresh(delay: delay)
-            } else if mode == .auto && !usingTmuxFallback {
+            } else if oauthFetchIsCurrent(generation), mode == .auto && !usingTmuxFallback {
                 if webApiEnabled && !usingWebFallback {
                     os_log("ClaudeOAuth: no cached data during rate limit, activating web API fallback",
                            log: log, type: .info)
@@ -829,34 +979,106 @@ actor ClaudeUsageSourceManager {
                            log: log, type: .info)
                     await activateTmuxFallback(reason: "rate limited with no cache")
                 }
-                scheduleOAuthRefresh(delay: delay)
-            } else {
+                if oauthFetchIsCurrent(generation) { scheduleOAuthRefresh(delay: delay) }
+            } else if oauthFetchIsCurrent(generation) {
                 scheduleOAuthRefresh(delay: delay)
             }
 
         } catch ClaudeOAuthUsageClientError.accountUnavailable {
-            oauthRateLimitRetryDeadline = nil
             os_log("ClaudeOAuth: account access unavailable", log: log, type: .info)
-            await handleOAuthFailure(reason: "account access unavailable", forcedAuthState: .accountUnavailable)
+            await handleOAuthFailure(reason: "account access unavailable", generation: generation, forcedAuthState: .accountUnavailable)
         } catch ClaudeOAuthUsageClientError.forbidden {
-            oauthRateLimitRetryDeadline = nil
             os_log("ClaudeOAuth: usage permission denied; keeping fallback routes eligible", log: log, type: .info)
-            await handleOAuthFailure(reason: "403 usage permission denied")
+            await handleOAuthFailure(reason: "403 usage permission denied", generation: generation)
         } catch {
-            oauthRateLimitRetryDeadline = nil
             os_log("ClaudeOAuth: fetch error: %{public}@", log: log, type: .error, error.localizedDescription)
-            await handleOAuthFailure(reason: error.localizedDescription)
+            await handleOAuthFailure(reason: error.localizedDescription, generation: generation)
         }
     }
 
+    private func finishOAuthFetch(_ generation: UInt64, drainPending: Bool) {
+        guard oauthFetchIsCurrent(generation) else { return }
+        oauthReadTask = nil
+        guard drainPending, pendingOAuthReload != nil,
+              !Self.shouldPreserveRateLimitRetry(deadline: oauthRateLimitRetryDeadline, now: Date()) else { return }
+        Task { [weak self] in
+            await self?.performPendingOAuthReload()
+        }
+    }
+
+    private func recoverRejectedOAuthToken(_ failedHash: String, generation: UInt64,
+                                           permitRotation: Bool, cached: ClaudeLimitSnapshot? = nil) async {
+        await oauth.invalidate()
+        let fresh = await oauth.resolve()
+        guard oauthFetchIsCurrent(generation) else { return }
+        if permitRotation, let fresh {
+            let freshHash = Self.tokenFingerprint(fresh.token)
+            if Self.shouldRetry401WithFreshToken(failedHash: failedHash,
+                                                 freshHash: freshHash,
+                                                 alreadyRetriedHash: last401ImmediateRetryTokenHash) {
+                last401ImmediateRetryTokenHash = freshHash
+                await retryWithFreshOAuthToken()
+                return
+            }
+        }
+
+        let now = Date()
+        if delegatedRefreshTask == nil,
+           Self.shouldAttemptDelegatedRefresh(lastAt: lastDelegatedRefreshAt, now: now,
+                                              interval: Self.delegatedRefreshRetryInterval) {
+            lastDelegatedRefreshAt = now
+            let refresh = oauth.refreshCredential
+            let task = Task { await refresh() }
+            delegatedRefreshTask = task
+            let result = await task.value
+            delegatedRefreshTask = nil
+            guard oauthFetchIsCurrent(generation) else { return }
+            if permitRotation, case .refreshed = result {
+                await oauth.invalidate()
+                let replacement = await oauth.resolve()
+                guard oauthFetchIsCurrent(generation) else { return }
+                if let replacement, Self.tokenFingerprint(replacement.token) != failedHash {
+                    await retryWithFreshOAuthToken()
+                    return
+                }
+            }
+        }
+
+        // Local suppression continues the existing 401 recovery episode.
+        // It must never clear a server-directed backoff or masquerade as transport.
+        await handleOAuthFailure(reason: "401 unauthorized", generation: generation, failedTokenHash: failedHash,
+                                 cached: cached)
+    }
+
+    private func retryWithFreshOAuthToken() async {
+        await performOAuthFetch(permitRotation: false)
+    }
+
+    private func performPendingOAuthReload() async {
+        guard pendingOAuthReload != nil else { return }
+        await performOAuthFetch()
+    }
+
     private func handleOAuthFailure(reason: String,
+                                    generation: UInt64,
                                     failedTokenHash: String? = nil,
-                                    forcedAuthState: UsageAuthState? = nil) async {
-        oauthRateLimitRetryDeadline = nil
+                                    forcedAuthState: UsageAuthState? = nil,
+                                    cached: ClaudeLimitSnapshot? = nil) async {
+        guard oauthFetchIsCurrent(generation),
+              !Self.shouldPreserveRateLimitRetry(deadline: oauthRateLimitRetryDeadline, now: Date()) else { return }
         oauthFailureCount += 1
         os_log("ClaudeOAuth: failure #%d: %{public}@", log: log, type: .info, oauthFailureCount, reason)
 
         let now = Date()
+        var cached = cached
+        if cached == nil, failedTokenHash != nil, let previous = lastOAuthSnapshot,
+           previous.source == .cachedOAuth, snapshotIsCurrent(previous),
+           let expires = servedRejectedCacheUntil, expires > now {
+            cached = previous
+        }
+        cached?.ownership = currentOAuthOwner
+        servedRejectedCacheUntil = cached?.fetchedAt.addingTimeInterval(ClaudeOAuthUsageClient.cacheMaxAge)
+        if let cached { lastOAuthSnapshot = cached }
 
         // Compute + publish the auth verdict FIRST (I1), before the switch below can
         // call `activateTmuxFallback`. This makes `currentAuthState` reflect THIS poll
@@ -866,8 +1088,9 @@ actor ClaudeUsageSourceManager {
             guard await publishAccountUnavailable() else { return }
         } else {
             cancelAccountUnavailableEscalation()
-            guard await classifyAndPublishAuthState(was401: reason.contains("401"),
-                                                    failedTokenHash: failedTokenHash) else {
+            guard await classifyAndPublishAuthState(generation: generation,
+                                                   was401: failedTokenHash != nil,
+                                                   failedTokenHash: failedTokenHash) else {
                 // The whole failed fetch is stale, not only its auth verdict.
                 // Continuing here can start a fallback and replace a newer
                 // server-directed 429 retry with the cold-start 10s schedule.
@@ -875,6 +1098,7 @@ actor ClaudeUsageSourceManager {
             }
         }
 
+        guard oauthFetchIsCurrent(generation) else { return }
         if forcedAuthState == .accountUnavailable {
             if var snap = lastOAuthSnapshot {
                 snap.health = .degraded
@@ -943,9 +1167,9 @@ actor ClaudeUsageSourceManager {
             }
         }
 
-        if mode != .tmuxOnly && mode != .webOnly {
-            scheduleOAuthRetry()
-        }
+        guard oauthFetchIsCurrent(generation) else { return }
+        if let cached { publish(cached) }
+        if mode != .tmuxOnly && mode != .webOnly { scheduleOAuthRetry() }
     }
 
     /// The second (and only other) writer of `currentAuthState` besides the
@@ -955,13 +1179,23 @@ actor ClaudeUsageSourceManager {
     /// Then it publishes the verdict and tears down a live tmux fallback if the
     /// new state is one the probe must never run in (signed out / CLI missing).
     @discardableResult
-    private func classifyAndPublishAuthState(was401: Bool, failedTokenHash: String? = nil) async -> Bool {
+    private func classifyAndPublishAuthState(generation: UInt64, was401: Bool,
+                                             failedTokenHash: String?) async -> Bool {
         let gen = nextAuthGeneration()
 
         // Token evidence (cheap, no subprocess): keychain read + creds-file check.
-        let keychain = await tokenResolver.resolveKeychainRead()
-        let credsFilePresentToken = await tokenResolver.credsFileHasToken()
-        let envTokenPresent = !(ProcessInfo.processInfo.environment["CLAUDE_CODE_OAUTH_TOKEN"] ?? "").isEmpty
+        let keychain: KeychainRead
+        let credsFilePresentToken: Bool
+        let envTokenPresent: Bool
+        if let tokenEvidence = oauth.tokenEvidence {
+            keychain = await tokenEvidence()
+            credsFilePresentToken = false
+            envTokenPresent = false
+        } else {
+            keychain = await tokenResolver.resolveKeychainRead()
+            credsFilePresentToken = await tokenResolver.credsFileHasToken()
+            envTokenPresent = !(ProcessInfo.processInfo.environment["CLAUDE_CODE_OAUTH_TOKEN"] ?? "").isEmpty
+        }
         // Include the env token: an expired env-token 401 must route to `.expired`,
         // not silently fall through to `.ok` (the env token is the resolver's source #1).
         let keychainFound: Bool = { if case .found = keychain { return true }; return false }()
@@ -969,6 +1203,7 @@ actor ClaudeUsageSourceManager {
                                         credsFilePresentToken: credsFilePresentToken,
                                         envTokenPresent: envTokenPresent)
 
+        guard oauthFetchIsCurrent(generation) else { return false }
         let state: UsageAuthState
         var cli401Status: CLIAuthStatus = .unknown
         if was401 && hasToken {
@@ -986,7 +1221,8 @@ actor ClaudeUsageSourceManager {
         } else {
             // Non-401 failure, or a 401 after the token vanished (really signed
             // out): run the full stateful classifier for a debounced verdict.
-            let cliStatus = await CLIAuthStatusProbe.probeClaudeAuthStatus()
+            let cliStatus = await oauth.probeCLI()
+            guard oauthFetchIsCurrent(generation) else { return false }
             // Share this authoritative result with the throttled cache so the
             // immediate-suppression backstop in `activateTmuxFallback` (called just
             // below via the failure switch) reuses it instead of spawning a second
@@ -1010,7 +1246,8 @@ actor ClaudeUsageSourceManager {
         // I2: drop this write if a newer verdict computation started while we were
         // suspended on the keychain/creds/probe awaits above — never clobber a newer
         // verdict with this stale one.
-        guard Self.verdictIsCurrent(captured: gen, current: authGeneration) else {
+        guard oauthFetchIsCurrent(generation),
+              Self.verdictIsCurrent(captured: gen, current: authGeneration) else {
             os_log("ClaudeOAuth: dropping stale failure-path auth verdict (newer computation started)",
                    log: log, type: .info)
             return false
@@ -1019,6 +1256,7 @@ actor ClaudeUsageSourceManager {
         currentAuthState = state
         if Self.shouldSuppressTmuxFallback(state), usingTmuxFallback {
             await deactivateTmuxFallback()
+            guard oauthFetchIsCurrent(generation) else { return false }
         }
 
         // Route the PUBLISHED verdict through the debounce/caption helpers. The
@@ -1049,7 +1287,8 @@ actor ClaudeUsageSourceManager {
             published = Self.expired401Publication(cli: cli401Status,
                                                    freshTokenStill401s: freshTokenStill401s,
                                                    escalated: escalated)
-            if published.authState == .idle || escalated {
+            if published.authState == .idle ||
+                (escalated && Self.cachedRejectionDisplayState(.expired, cacheUntil: servedRejectedCacheUntil) == .expired) {
                 // Idle: the calm verdict owns the surface — the one-shot must not
                 // later replace it with the banner. Escalated: the one-shot is moot.
                 cancelExpiredEscalationTimer()
@@ -1068,23 +1307,31 @@ actor ClaudeUsageSourceManager {
             cancelExpiredEscalationTimer()
             published = Self.failurePublication(verdict: state)
         }
-        lastPublishedAuthState = published.authState ?? lastPublishedAuthState
+        let shownState = Self.cachedRejectionDisplayState(published.authState, cacheUntil: servedRejectedCacheUntil)
+        lastPublishedAuthState = shownState ?? lastPublishedAuthState
 
         // Legacy bools derive from the PUBLISHED authState (nil pre-escalation) so
         // "calm means calm". A pre-escalation emit (authState nil + reason) is
         // caption-only: it must not clobber orthogonal legacy state or the banner.
         availabilityHandler?(ClaudeServiceAvailability(
-            cliUnavailable: published.authState == .cliNotInstalled,
+            cliUnavailable: shownState == .cliNotInstalled,
             tmuxUnavailable: false,
-            loginRequired: published.authState == .signedOut,
+            loginRequired: shownState == .signedOut,
             setupRequired: false,
             setupHint: nil,
-            authState: published.authState,
+            authState: shownState,
             transientReason: published.reason,
-            clearsTransientReason: published.authState != nil && published.reason == nil,
-            captionOnly: published.authState == nil
+            clearsTransientReason: shownState != nil && published.reason == nil,
+            captionOnly: shownState == nil
         ))
         return true
+    }
+
+    static func cachedRejectionDisplayState(_ state: UsageAuthState?, cacheUntil: Date?, now: Date = Date()) -> UsageAuthState? {
+        // A recent reading can carry the meter while auth recovery runs. Keep
+        // the real auth state internally for fallback suppression and escalation.
+        if state == .expired, let cacheUntil, cacheUntil > now { return .unknown }
+        return state
     }
 
     // MARK: - Expired escalation timer (P2 follow-up)
@@ -1096,7 +1343,8 @@ actor ClaudeUsageSourceManager {
         guard expiredEscalationTask == nil, shouldRun else { return }
         // +0.5s epsilon so `shouldEscalateExpired` is safely past the threshold at
         // fire time despite Task.sleep's tolerance.
-        let delay = max(0, firstAt.addingTimeInterval(Self.expiredEscalationThreshold).timeIntervalSinceNow) + 0.5
+        let deadline = max(firstAt.addingTimeInterval(Self.expiredEscalationThreshold), servedRejectedCacheUntil ?? .distantPast)
+        let delay = max(0, deadline.timeIntervalSinceNow) + 0.5
         os_log("ClaudeOAuth: arming expired-escalation timer (fires in %.0fs)", log: log, type: .info, delay)
         expiredEscalationTask = Task {
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
@@ -1192,8 +1440,11 @@ actor ClaudeUsageSourceManager {
     /// replaced the internal `.expired` verdict while the timer slept.
     private func fireExpiredEscalation() {
         expiredEscalationTask = nil
-        guard shouldRun else { return }
-        guard let first401At, currentAuthState == .expired else { return }
+        guard shouldRun, let first401At, currentAuthState == .expired else { return }
+        if Self.cachedRejectionDisplayState(.expired, cacheUntil: servedRejectedCacheUntil) != .expired {
+            scheduleExpiredEscalation(firstAt: first401At)
+            return
+        }
         // A poll that published the calm `.idle` verdict cancels this timer, but
         // guard against the armed-then-idled race: the idle surface must never be
         // clobbered by a late banner for the same lapsed token.
@@ -1227,7 +1478,7 @@ actor ClaudeUsageSourceManager {
     private func throttledClaudeAuthStatus() async -> CLIAuthStatus {
         let now = Date()
         if Self.shouldReprobe(lastAt: cliStatusCache?.at, now: now, interval: Self.cliStatusReprobeInterval) {
-            let status = await CLIAuthStatusProbe.probeClaudeAuthStatus()
+            let status = await oauth.probeCLI()
             cliStatusCache = (status, now)
             return status
         }
@@ -1342,6 +1593,10 @@ actor ClaudeUsageSourceManager {
 
     // MARK: - Credential Watch
 
+    func oauthCredentialsChanged() async {
+        await performOAuthFetch(reloadCredential: true)
+    }
+
     private func startCredentialWatch() {
         credentialWatchTask?.cancel()
         guard shouldRun else { return }
@@ -1357,12 +1612,12 @@ actor ClaudeUsageSourceManager {
                 guard self.shouldRun else { return }
 
                 if await self.credentialWatcher.hasChanged(since: fp) {
+                    guard !Task.isCancelled, self.shouldRun else { return }
                     os_log("ClaudeOAuth: credential change detected, retrying OAuth", log: log, type: .info)
                     self.credentialWatchTask = nil
                     // Credentials changed on disk — drop the cached token so the
                     // retry uses the freshly written one (e.g. after re-auth).
-                    await self.tokenResolver.invalidateCache()
-                    await self.performOAuthFetch()
+                    await self.oauthCredentialsChanged()
                     return
                 }
 
@@ -1592,7 +1847,8 @@ actor ClaudeUsageSourceManager {
     /// aborted probe raises the banner instead of failing silently (P4 Task 12).
     private func emitAuthAvailability(_ state: UsageAuthState) {
         // Idle-aware remap — see `effectiveEmitState` (pure, tested).
-        let effective = Self.effectiveEmitState(state, lastPublished: lastPublishedAuthState)
+        let verdict = Self.effectiveEmitState(state, lastPublished: lastPublishedAuthState)
+        let effective = Self.cachedRejectionDisplayState(verdict, cacheUntil: servedRejectedCacheUntil) ?? verdict
         lastPublishedAuthState = effective
         availabilityHandler?(ClaudeServiceAvailability(
             cliUnavailable: effective == .cliNotInstalled,
@@ -1664,7 +1920,6 @@ actor ClaudeUsageSourceManager {
 
         let handler = self.snapshotHandler
         let availHandler = self.availabilityHandler
-        let ctx = visibilityContext
 
         await adapter.start(
             handler: { snap in
@@ -1673,11 +1928,24 @@ actor ClaudeUsageSourceManager {
             },
             availabilityHandler: { a in availHandler?(a) }
         )
-        await adapter.setVisibility(
-            menuVisible: ctx.menuVisible,
-            stripVisible: ctx.stripVisible,
-            appIsActive: ctx.appIsActive
-        )
+        if tmuxAdapter === adapter {
+            forwardTmuxVisibility()
+        }
+    }
+
+    private func forwardTmuxVisibility() {
+        guard let adapter = tmuxAdapter else { return }
+        let context = visibilityContext
+        let previousUpdate = tmuxVisibilityUpdateTask
+        tmuxVisibilityUpdateTask = Task { [weak self] in
+            await previousUpdate?.value
+            guard await self?.tmuxAdapter === adapter else { return }
+            await adapter.setVisibility(
+                menuVisible: context.menuVisible,
+                stripVisible: context.stripVisible,
+                appIsActive: context.appIsActive
+            )
+        }
     }
 
     private func deactivateTmuxFallback() async {

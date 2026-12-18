@@ -50,7 +50,6 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
     private var reloadGenerationBySessionID: [String: UUID] = [:]
     private let reloadLock = NSLock()
     private var lastFullReloadFileStatsBySessionID: [String: SessionFileStat] = [:]
-    private var detectedBackend: OpenCodeStorageBackend = .none
     private(set) var searchIdentitySnapshot: SearchIngestService.IdentitySnapshot?
 
     init() {
@@ -101,7 +100,6 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
         let backend = OpenCodeBackendDetector.detect(customRoot: customRoot)
         let configuredDBURL = OpenCodeBackendDetector.dbURL(customRoot: customRoot)
         let configuredDBExists = FileManager.default.fileExists(atPath: configuredDBURL.path)
-        detectedBackend = backend
 
         #if DEBUG
         if backend == .json {
@@ -242,22 +240,25 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
             }
 
         case .none:
-            refreshTask = Task { @MainActor [weak self, token] in
+            refreshTask = Task.detached(priority: prio) { [weak self, token, trigger] in
+                let archived = SessionArchiveManager.shared.mergePinnedArchiveFallbacks(into: [], source: .opencode)
                 while !Task.isCancelled {
-                    if trigger == .monitor {
-                        await TranscriptScrollSignal.shared.waitUntilQuiet()
+                    if trigger == .monitor { await TranscriptScrollSignal.shared.waitUntilQuiet() }
+                    guard !Task.isCancelled else { return }
+                    let committed = await MainActor.run { [weak self] () -> Bool? in
+                        guard let self, self.refreshToken == token else { return nil }
+                        guard trigger != .monitor || !TranscriptScrollSignal.shared.isScrolling else { return false }
+                        self.allSessions = archived
+                        self.searchIdentitySnapshot = configuredDBExists
+                            ? nil
+                            : SearchIngestService.IdentitySnapshot.authoritativeAbsence(ofDatabaseAt: configuredDBURL)
+                        self.isIndexing = false
+                        self.hasEmptyDirectory = archived.isEmpty
+                        self.progressText = "Ready"
+                        self.launchPhase = .ready
+                        return true
                     }
-                    guard let self, self.refreshToken == token else { return }
-                    guard trigger != .monitor || !TranscriptScrollSignal.shared.isScrolling else { continue }
-                    self.allSessions = []
-                    self.searchIdentitySnapshot = configuredDBExists
-                        ? nil
-                        : SearchIngestService.IdentitySnapshot.authoritativeAbsence(ofDatabaseAt: configuredDBURL)
-                    self.isIndexing = false
-                    self.hasEmptyDirectory = true
-                    self.progressText = "Ready"
-                    self.launchPhase = .ready
-                    return
+                    if committed != false { return }
                 }
             }
         }
@@ -337,8 +338,6 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
         }()
 
         let ioQueue = FeatureFlags.backgroundIngestQueue
-        let capturedBackend = detectedBackend
-        let capturedCustomRoot = sessionsRootOverride.isEmpty ? nil : sessionsRootOverride
         ioQueue.async {
             defer {
                 self.reloadLock.lock()
@@ -360,13 +359,15 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
             let existingContentRevision = SearchIngestService.contentRevision(for: existing)
             let existingEventCount = existing.events.count
 
-            if capturedBackend == .sqlite {
+            if URL(fileURLWithPath: existing.filePath).lastPathComponent == "opencode.db" {
+                // The row owns its storage path, including an archived copy.
+                let databasePath = existing.filePath
                 // A hydrated snapshot is frozen at first open; OpenCode keeps appending parts
                 // while the session runs. Re-hydrate only when the DB row is newer than the
                 // snapshot (cheap single-row probe), so a live session does not stay stale
                 // until a manual refresh — and a monitor tick on an idle one stays free.
                 if hasLoadedEvents, reason != .manualRefresh {
-                    let updatedAt = OpenCodeSqliteReader.sessionUpdatedAt(customRoot: capturedCustomRoot, sessionID: id)
+                    let updatedAt = OpenCodeSqliteReader.sessionUpdatedAt(customRoot: databasePath, sessionID: id)
                     let isNewer: Bool = {
                         guard let updatedAt else { return false }
                         guard let snapshotEnd = existing.endTime else { return true }
@@ -377,7 +378,6 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
                 self.reloadLock.withLock {
                     self.reloadGenerationBySessionID[id] = reloadGeneration
                 }
-                // SQLite path: no file on disk, load from DB directly
                 let shouldSurfaceLoadingState = reason != .focusedSessionMonitor
                     && (reason == .manualRefresh || !hasLoadedEvents)
                 if shouldSurfaceLoadingState {
@@ -387,7 +387,7 @@ final class OpenCodeSessionIndexer: ObservableObject, @unchecked Sendable {
                     }
                 }
 
-                let parsed = OpenCodeSqliteReader.loadFullSession(customRoot: capturedCustomRoot, sessionID: id) ?? existing
+                let parsed = OpenCodeSqliteReader.loadFullSession(customRoot: databasePath, sessionID: id) ?? existing
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if reason == .focusedSessionMonitor {

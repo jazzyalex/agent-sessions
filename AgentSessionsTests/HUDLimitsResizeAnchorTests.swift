@@ -85,6 +85,8 @@ final class HUDLimitsResizeAnchorTests: XCTestCase {
     func testContentHeightClampsTo500Points() {
         XCTAssertEqual(HUDLimitsContentHeight.maximum, 500)
         XCTAssertEqual(HUDLimitsContentHeight.clamped(420), 420, "content between 270 and 500 pt must no longer be cut")
+        XCTAssertEqual(HUDLimitsContentHeight.clamped(528, openCodeGoHeight: 62), 528)
+        XCTAssertEqual(HUDLimitsContentHeight.clamped(800, openCodeGoHeight: 62), 562)
         XCTAssertEqual(HUDLimitsContentHeight.clamped(800), 500)
         XCTAssertEqual(HUDLimitsContentHeight.clamped(10), 30, "the 30 pt minimum is unchanged")
     }
@@ -107,6 +109,14 @@ final class HUDLimitsSavedFrameTests: XCTestCase {
         )
         XCTAssertEqual(restored, CGRect(x: -1025, y: 2242, width: 417, height: 90),
                        "same top-left corner as before the runaway, at the content's size")
+    }
+
+    func testTallOpenCodeGoWindowUsesNormalDisplaySelection() {
+        let saved = CGRect(x: 100, y: 240, width: 417, height: 607)
+        guard case .window(let frame) = HUDLimitsSavedFrame.placementFrame(saved) else {
+            return XCTFail("An ordinary Quota Meter with the Go section must use overlap-based selection.")
+        }
+        XCTAssertEqual(frame, saved)
     }
 
     func testSavedFrameRejectsMalformedOrNonfiniteCoordinates() {

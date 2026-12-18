@@ -118,13 +118,104 @@ struct OpenCodeSqliteReader {
         SessionInfoMetrics.shared.beginTranscript(identity: metricIdentity)
         defer { SessionInfoMetrics.shared.endTranscript(identity: metricIdentity) }
         let url = OpenCodeBackendDetector.dbURL(customRoot: customRoot)
+        guard let db = openSessionDatabase(at: url, sessionID: sessionID) else { return nil }
+        defer { sqlite3_close(db) }
+        return queryFullSession(db: db, sessionID: sessionID, dbPath: url.path, afterV2Row: afterV2Row)
+    }
+
+    enum ArchivedSessionRevision {
+        case found(messageCount: Int, updatedAt: Date?)
+        case absent
+        case unavailable
+    }
+
+    /// Read only the pinned session's revision from the database bytes that
+    /// will be archived. V2 and V1 use the same count rules as their list rows.
+    static func archiveRevision(at url: URL, sessionID: String, immutable: Bool = false) -> ArchivedSessionRevision {
         var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
+        let database = immutable ? normalizeSystemAlias(url) : archiveDatabaseURL(url)
+        let path = immutable ? database.absoluteString + "?immutable=1" : database.path
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(path, &db, flags | (immutable ? SQLITE_OPEN_URI : 0), nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return .unavailable
+        }
+        defer { sqlite3_close(db) }
+        let usesV2 = v2SessionExists(db, sessionID: sessionID)
+        let sessions = usesV2 ? "session_v2" : "session"
+        if !usesV2, !tableExists(db, table: sessions) {
+            return tableExists(db, table: "session_v2") ? .absent : .unavailable
+        }
+        let messages = usesV2 ? "session_message" : "message"
+        let types = OpenCodeV2MessageAdapter.conversationTypes.sorted().map { "'\($0)'" }.joined(separator: ", ")
+        let filter = usesV2 ? " AND type IN (\(types))" : ""
+        let sql = """
+            SELECT s.time_updated, (SELECT COUNT(*) FROM \(messages) WHERE session_id = s.id\(filter))
+            FROM \(sessions) s WHERE s.id = ? LIMIT 1;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return .unavailable }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, (sessionID as NSString).utf8String, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        switch sqlite3_step(stmt) {
+        case SQLITE_ROW:
+            return .found(messageCount: Int(sqlite3_column_int64(stmt, 1)),
+                          updatedAt: dateFromMillis(sqlite3_column_int64(stmt, 0)))
+        case SQLITE_DONE: return .absent
+        default: return .unavailable
+        }
+    }
+
+    static func openSessionDatabase(at url: URL, sessionID: String) -> OpaquePointer? {
+        // Old single-file archives may retain WAL mode in their headers. Open
+        // saved copies immutably so SQLite can't add untracked archive sidecars.
+        let normalizedURL = normalizeSystemAlias(url)
+        let archives = SessionArchiveManager.shared
+        let isArchive = archives.isManagedArchivePath(source: .opencode, url: normalizedURL)
+        if isArchive, !archives.isArchivedPrimary(source: .opencode, id: sessionID, url: normalizedURL) {
+            return nil
+        }
+        let path = isArchive ? normalizedURL.absoluteString + "?immutable=1" : url.path
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, flags | (isArchive ? SQLITE_OPEN_URI | SQLITE_OPEN_NOFOLLOW : 0), nil) == SQLITE_OK else {
             sqlite3_close(db)
             return nil
         }
-        defer { sqlite3_close(db) }
-        return queryFullSession(db: db, sessionID: sessionID, dbPath: url.path, afterV2Row: afterV2Row)
+        return db
+    }
+
+    private static func archiveDatabaseURL(_ url: URL) -> URL {
+        // Resolve directory aliases such as /var while still rejecting a
+        // symlink at the database itself with SQLITE_OPEN_NOFOLLOW.
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+        return normalizeSystemAlias(parent.appendingPathComponent(url.lastPathComponent))
+    }
+
+    private static func normalizeSystemAlias(_ url: URL) -> URL {
+        let standardized = url.standardizedFileURL
+        if standardized.path.hasPrefix("/var/") {
+            return URL(fileURLWithPath: "/private" + standardized.path)
+        }
+        return standardized
+    }
+
+    /// Materialize the committed SQLite view, including WAL pages, as a single file.
+    /// Use rollback journaling in the copy so opening it cannot add archive sidecars.
+    static func makeArchiveCopy(from source: URL, to destination: URL) -> Bool {
+        var live: OpaquePointer?
+        var copy: OpaquePointer?
+        defer {
+            sqlite3_close(copy)
+            sqlite3_close(live)
+        }
+        guard sqlite3_open_v2(archiveDatabaseURL(source).path, &live, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+              sqlite3_open_v2(destination.path, &copy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK,
+              let backup = sqlite3_backup_init(copy, "main", live, "main") else { return false }
+        let step = sqlite3_backup_step(backup, -1)
+        let finish = sqlite3_backup_finish(backup)
+        guard step == SQLITE_DONE, finish == SQLITE_OK else { return false }
+        return sqlite3_exec(copy, "PRAGMA journal_mode=DELETE;", nil, nil, nil) == SQLITE_OK
     }
 
     // MARK: - Freshness probe
@@ -133,11 +224,7 @@ struct OpenCodeSqliteReader {
     /// whether a hydrated transcript snapshot is stale while OpenCode is still writing.
     static func sessionUpdatedAt(customRoot: String?, sessionID: String) -> Date? {
         let url = OpenCodeBackendDetector.dbURL(customRoot: customRoot)
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return nil
-        }
+        guard let db = openSessionDatabase(at: url, sessionID: sessionID) else { return nil }
         defer { sqlite3_close(db) }
         let table = v2SessionExists(db, sessionID: sessionID) ? "session_v2" : "session"
         var stmt: OpaquePointer?
@@ -157,11 +244,8 @@ struct OpenCodeSqliteReader {
     static func telemetryRevision(for session: Session) -> SessionTelemetryRevision? {
         guard session.source == .opencode,
               URL(fileURLWithPath: session.filePath).lastPathComponent == "opencode.db" else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(session.filePath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return nil
-        }
+        let url = URL(fileURLWithPath: session.filePath)
+        guard let db = openSessionDatabase(at: url, sessionID: session.id) else { return nil }
         defer { sqlite3_close(db) }
         guard beginReadTransaction(db) else { return nil }
         defer { rollbackReadTransaction(db) }
@@ -188,11 +272,8 @@ struct OpenCodeSqliteReader {
     ) -> SessionTelemetryProviderScan? {
         guard session.source == .opencode,
               URL(fileURLWithPath: session.filePath).lastPathComponent == "opencode.db" else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(session.filePath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return nil
-        }
+        let url = URL(fileURLWithPath: session.filePath)
+        guard let db = openSessionDatabase(at: url, sessionID: session.id) else { return nil }
         defer { sqlite3_close(db) }
         guard beginReadTransaction(db) else { return nil }
         defer { rollbackReadTransaction(db) }
