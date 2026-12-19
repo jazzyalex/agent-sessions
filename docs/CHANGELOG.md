@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Features
 
+- **Recorded OpenCode costs.** Economics, Session info, and the session list display OpenCode’s saved costs separately from API-equivalent estimates. The two session-list columns can be toggled independently.
+
 - **OpenCode Go quota in Quota Meter.** See your 5-hour, weekly, and monthly OpenCode Go balances and reset times next to your other agents. Turn on **Enable OpenCode Go tracking** in **Settings → Usage Tracking**. It reads the API key OpenCode already stores and, only while the section is visible, sends it to opencode.ai to fetch your usage.
 
 ### Improvements

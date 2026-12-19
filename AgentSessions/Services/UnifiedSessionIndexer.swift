@@ -16,13 +16,15 @@ struct DirectorySignatureSnapshot: Equatable {
 
     static let empty = DirectorySignatureSnapshot(fileCount: 0, combinedHash: 0, newestModifiedAt: nil)
 
-    static func from(_ signatures: [(path: String, modifiedAt: Date)]) -> DirectorySignatureSnapshot {
+    static func from(_ signatures: [(path: String, modifiedAt: Date)],
+                     revisions: [SessionFileStat] = []) -> DirectorySignatureSnapshot {
         guard !signatures.isEmpty else { return .empty }
         var hasher = Hasher()
         for sig in signatures.sorted(by: { $0.path < $1.path }) {
             hasher.combine(sig.path)
             hasher.combine(sig.modifiedAt)
         }
+        for revision in revisions { hasher.combine(revision) }
         return DirectorySignatureSnapshot(
             fileCount: signatures.count,
             combinedHash: hasher.finalize(),
@@ -1667,6 +1669,8 @@ final class UnifiedSessionIndexer: ObservableObject {
         }
     }
 
+    static let openCodeCostStorageDidChange = Notification.Name("OpenCodeCostStorageDidChange")
+
     @MainActor
     private func processSnapshotDelta(source: SessionSource,
                                       snapshot: DirectorySignatureSnapshot,
@@ -1674,6 +1678,9 @@ final class UnifiedSessionIndexer: ObservableObject {
         if snapshot != lastSnapshot {
             let lostOpenCodeStore = source == .opencode && (lastSnapshot?.fileCount ?? 0) > 0
             lastSnapshot = snapshot
+            if source == .opencode {
+                NotificationCenter.default.post(name: Self.openCodeCostStorageDidChange, object: nil)
+            }
             // A disappearing OpenCode store must refresh the list to publish pinned copies.
             // Skip an initial empty scan so startup doesn't refresh an absent provider.
             self.pendingMonitorRefreshSnapshotBySource[source] =
@@ -1819,13 +1826,14 @@ final class UnifiedSessionIndexer: ObservableObject {
         let discovery = OpenCodeSessionDiscovery(customRoot: customRoot)
         guard let database = discovery.databaseURL(),
               openCodeDatabaseValidationCache.isValid(database: database, customRoot: customRoot) else { return nil }
-        let signatures = ["", "-wal"].compactMap { suffix -> (path: String, modifiedAt: Date)? in
+        let files = ["", "-wal"].compactMap { suffix -> (path: String, revision: SessionFileStat)? in
             let url = URL(fileURLWithPath: database.path + suffix)
-            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey]),
-                  values.isRegularFile == true, let modifiedAt = values.contentModificationDate else { return nil }
-            return (url.path, modifiedAt)
+            guard let revision = SessionFileStat.preciseMetadata(at: url) else { return nil }
+            return (url.path, revision)
         }
-        return DirectorySignatureSnapshot.from(signatures)
+        return DirectorySignatureSnapshot.from(files.map {
+            ($0.path, Date(timeIntervalSince1970: Double($0.revision.mtime) / 1_000_000_000))
+        }, revisions: files.map(\.revision))
     }
 
     static func openCodeDirectorySnapshot(customRoot: String?) -> DirectorySignatureSnapshot {

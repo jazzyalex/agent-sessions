@@ -461,11 +461,18 @@ final class RunwayPriceTable: @unchecked Sendable {
     /// `sequence` is strictly greater than the loaded one. Equal sequence keeps the
     /// loaded table, so a corrected bundle is never shadowed by a cache written
     /// earlier the same day.
+    static let didUpdateNotification = Notification.Name("RunwayPriceTableDidUpdate")
+
     @discardableResult
     private func adopt(_ decoded: DecodedManifest) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        guard decoded.sequence > loadedSequence else { return false }
+        lock.lock()
+        guard decoded.sequence > loadedSequence else {
+            lock.unlock()
+            return false
+        }
         install(decoded)
+        lock.unlock()
+        NotificationCenter.default.post(name: Self.didUpdateNotification, object: self)
         return true
     }
 

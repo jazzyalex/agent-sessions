@@ -16,7 +16,8 @@ extension SessionSourceDescriptor {
                 cost: .partial("models without a published first-party price are not estimated; usage rows without their own model are not priced"),
                 weeklyQuota: .unavailable("OpenCode does not expose a compatible account quota feed"),
                 // One generic cache-write count with no TTL; see spec §6.5.
-                cacheWriteTTLVerified: false
+                cacheWriteTTLVerified: false,
+                recordsRequestCost: true
             ),
             scanTelemetry: { session in
                 OpenCodeSqliteReader.loadTelemetry(for: session)

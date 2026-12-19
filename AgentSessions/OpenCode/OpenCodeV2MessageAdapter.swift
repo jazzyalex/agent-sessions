@@ -101,6 +101,14 @@ enum OpenCodeV2MessageAdapter {
             // The one exception is a request the provider refused outright.
             if isFailedRequestWithoutUsage(data) {
                 message[refusedWithoutUsageKey] = true
+                if OpenCodeSqliteReader.recordedCost(from: data) != nil {
+                    var part = stepFinishPart(data: data, reason: data["finish"], timeUpdatedMillis: timeUpdatedMillis)
+                    // A provider refusal proves zero token activity, but can
+                    // still have explicit recorded cost evidence.
+                    part["tokens"] = ["input": 0, "output": 0, "reasoning": 0,
+                                      "cache": ["read": 0, "write": 0]] as [String: Any]
+                    parts.append((rowID + "-step-finish", part))
+                }
             } else {
                 parts.append((rowID + "-step-finish", stepFinishPart(data: data, reason: data["finish"],
                                                                      timeUpdatedMillis: timeUpdatedMillis)))
@@ -147,9 +155,10 @@ enum OpenCodeV2MessageAdapter {
             var parts: [(id: String, dict: [String: Any])] = [(rowID + "-meta", part)]
             // A compaction request is billed like any model step. Its usage is
             // optional in the schema (running compactions and some completed
-            // ones carry none), so only a present `tokens` value counts; a
-            // malformed one still fails the session total closed.
-            if type == "compaction", data["tokens"] != nil {
+            // ones carry none). A recorded cost still counts independently
+            // when token fields are absent.
+            if type == "compaction",
+               data["tokens"] != nil || OpenCodeSqliteReader.recordedCost(from: data) != nil {
                 parts.append((rowID + "-step-finish", stepFinishPart(data: data, reason: "compaction",
                                                                      timeUpdatedMillis: timeUpdatedMillis)))
             }
@@ -181,16 +190,19 @@ enum OpenCodeV2MessageAdapter {
     /// v1-shaped step-finish part. `tokens` is copied as stored, whatever its
     /// shape, so the reducer's strict token validation decides completeness.
     /// `completedAt` is the raw completion value, also as stored: the row's own
-    /// `time.completed`, else the row's update time when the row carries usage
-    /// (an errored request or a completed compaction records no completion time).
+    /// `time.completed`, else the row's update time when it carries tokens or
+    /// when a completed compaction carries a recorded cost.
     private static func stepFinishPart(data: [String: Any], reason: Any?,
                                        timeUpdatedMillis: Int64) -> [String: Any] {
         var part: [String: Any] = ["type": "step-finish"]
         if let tokens = data["tokens"] { part["tokens"] = tokens }
         let time = data["time"] as? [String: Any] ?? [:]
+        let completedCostOnlyCompaction = reason as? String == "compaction"
+            && data["status"] as? String == "completed"
+            && OpenCodeSqliteReader.recordedCost(from: data) != nil
         if let completed = time["completed"] {
             part["completedAt"] = completed
-        } else if data["tokens"] != nil, timeUpdatedMillis > 0 {
+        } else if timeUpdatedMillis > 0, data["tokens"] != nil || completedCostOnlyCompaction {
             part["completedAt"] = NSNumber(value: timeUpdatedMillis)
         }
         if let reason { part["reason"] = reason }

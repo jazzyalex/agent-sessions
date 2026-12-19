@@ -430,6 +430,12 @@ extension PreferencesView {
                     ))
                     .help("Show or hide the Save button. Saved sessions can be kept locally to prevent upstream pruning from removing them.")
                 }
+                HStack(spacing: 16) {
+                    Toggle("Recorded cost", isOn: $columnVisibility.showRecordedCostColumn)
+                        .help("From available usage records")
+                    Toggle("API-equivalent", isOn: $columnVisibility.showAPIEquivalentCostColumn)
+                        .help("Published API rates")
+                }
 
                 // Filters section
                 sectionHeader("Filters")

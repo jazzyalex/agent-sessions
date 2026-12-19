@@ -8,7 +8,7 @@ import Darwin
 /// This value lives with the session model because lightweight logic-test targets compile
 /// `Session.swift` without the concrete discovery implementation. Discovery-specific
 /// helpers remain in `SessionDiscovery.swift`.
-struct SessionFileStat: Equatable, Sendable {
+struct SessionFileStat: Hashable, Sendable {
     let mtime: Int64
     let size: Int64
 
@@ -40,6 +40,18 @@ struct SessionFileStat: Equatable, Sendable {
         return precise(fromFileDescriptor: descriptor)
     }
 
+    /// Sample a file without opening it. SQLite uses process-wide POSIX locks,
+    /// which can be released by closing a separate descriptor for the same file.
+    static func preciseMetadata(at url: URL) -> SessionFileStat? {
+        var metadata = stat()
+        let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return fstatat(AT_FDCWD, path, &metadata, 0)
+        }
+        guard result == 0, metadata.st_mode & S_IFMT == S_IFREG else { return nil }
+        return precise(metadata)
+    }
+
     /// Capture proof from a descriptor captured while its FileHandle was known
     /// to be open. `FileHandle.fileDescriptor` can raise an Objective-C
     /// exception after a failed read or close; callers that need a post-read
@@ -47,7 +59,10 @@ struct SessionFileStat: Equatable, Sendable {
     static func precise(fromFileDescriptor descriptor: Int32) -> SessionFileStat? {
         var metadata = stat()
         guard fstat(descriptor, &metadata) == 0 else { return nil }
+        return precise(metadata)
+    }
 
+    private static func precise(_ metadata: stat) -> SessionFileStat {
         let mtime = Int64(metadata.st_mtimespec.tv_sec) * 1_000_000_000
             + Int64(metadata.st_mtimespec.tv_nsec)
         let changeTime = Int64(metadata.st_ctimespec.tv_sec) * 1_000_000_000

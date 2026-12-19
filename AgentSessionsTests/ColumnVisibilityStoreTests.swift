@@ -21,6 +21,8 @@ final class ColumnVisibilityStoreTests: XCTestCase {
         XCTAssertTrue(store.showProjectColumn)
         XCTAssertTrue(store.showMsgsColumn)
         XCTAssertTrue(store.showSizeColumn)
+        XCTAssertTrue(store.showRecordedCostColumn)
+        XCTAssertTrue(store.showAPIEquivalentCostColumn)
     }
 
     func testPersistsChanges() {
@@ -39,5 +41,24 @@ final class ColumnVisibilityStoreTests: XCTestCase {
         XCTAssertFalse(rehydrated.showTitleColumn)
         XCTAssertFalse(rehydrated.showProjectColumn)
         XCTAssertTrue(rehydrated.showMsgsColumn)
+    }
+
+    func testCostColumnsCanBeHiddenIndependentlyAndRestored() {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = ColumnVisibilityStore(defaults: defaults)
+        store.showRecordedCostColumn = false
+        let rehydrated = ColumnVisibilityStore(defaults: defaults)
+        XCTAssertFalse(rehydrated.showRecordedCostColumn)
+        XCTAssertTrue(rehydrated.showAPIEquivalentCostColumn)
+
+        rehydrated.showAPIEquivalentCostColumn = false
+        XCTAssertFalse(ColumnVisibilityStore(defaults: defaults).showAPIEquivalentCostColumn)
+
+        rehydrated.restoreDefaults()
+        let restored = ColumnVisibilityStore(defaults: defaults)
+        XCTAssertTrue(restored.showRecordedCostColumn)
+        XCTAssertTrue(restored.showAPIEquivalentCostColumn)
     }
 }

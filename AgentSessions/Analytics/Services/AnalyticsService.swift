@@ -496,7 +496,8 @@ final class AnalyticsService: ObservableObject {
                 let observedAt = event.completedAt ?? event.observedAt
                 let model = event.model ?? fallbackModel
                 let effort = event.reasoningEffort ?? fallbackEffort
-                let api = event.apiEquivalentUSD
+                let hasTokenActivity = event.topLineTokens > 0
+                let api = hasTokenActivity ? event.apiEquivalentUSD : nil
                 let interval = timedIntervals[index].flatMap {
                     period.contains(start: $0.start, end: $0.end) ? $0 : nil
                 }
@@ -527,7 +528,9 @@ final class AnalyticsService: ObservableObject {
                     apiEquivalentUSD: api,
                     weeklyQuotaPercentPoints: quotaPercentPoints,
                     apiTimedSeconds: interval?.seconds,
-                    quotaTimedSeconds: quotaTimedSeconds
+                    quotaTimedSeconds: quotaTimedSeconds,
+                    recordedCostUSD: event.validRecordedCostUSD,
+                    countsTowardsPricingCoverage: hasTokenActivity
                 )
             }
         }

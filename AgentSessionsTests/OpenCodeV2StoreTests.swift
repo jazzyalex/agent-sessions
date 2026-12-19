@@ -450,6 +450,198 @@ final class OpenCodeV2StoreTests: XCTestCase {
         XCTAssertEqual(telemetry.currentConfiguration?.modelProvenance, .sessionMetadata)
     }
 
+    func testRecordedRequestCostSurvivesRepricingAndPreservesZero() async throws {
+        try createV2Tables()
+        try insertNativeV2Session()
+        try exec("""
+        UPDATE session_message SET data = json_set(data, '$.cost', 0.125) WHERE id = 'msg_native_a1';
+        """)
+        let engine = SessionTelemetryEngine(priceTable: RunwayPriceTable(loadBundled: true, readCache: false))
+        let session = selected("ses_native")
+
+        let withZero = await engine.telemetry(for: session)
+        XCTAssertEqual(try XCTUnwrap(withZero).usageEvents.map(\.recordedCostUSD), [0.125, 0])
+
+        try exec("""
+        UPDATE session_message SET data = json_remove(data, '$.cost') WHERE id = 'msg_native_a2';
+        """)
+        let withMissingCost = await engine.telemetry(for: session)
+        XCTAssertEqual(try XCTUnwrap(withMissingCost).usageEvents.map(\.recordedCostUSD), [0.125, nil])
+    }
+
+    func testZeroTokenRecordedCostSurvivesColdAndIndexedEconomicsReads() async throws {
+        try createV2Tables()
+        try insertNativeV2Session()
+        try exec("""
+        UPDATE session_message
+        SET data = json_set(json_remove(data, '$.cost'), '$.tokens',
+            json('{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}'))
+        WHERE id IN ('msg_native_a1', 'msg_native_a2');
+        UPDATE session_message SET data = json_set(data, '$.cost', 0) WHERE id = 'msg_native_a1';
+        """)
+        let engine = SessionTelemetryEngine(priceTable: RunwayPriceTable(loadBundled: true, readCache: false))
+        let result = await engine.economicsIndexEvidence(for: selected("ses_native"))
+        let evidence = try XCTUnwrap(result)
+        let telemetry = evidence.telemetry
+        XCTAssertEqual(telemetry.usageEvents.map(\.topLineTokens), [0, 0])
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0)
+        XCTAssertNil(telemetry.costEstimate?.apiEquivalentUSD)
+
+        let first = try XCTUnwrap(telemetry.usageEvents.first)
+        let date = try XCTUnwrap(first.completedAt ?? first.observedAt)
+        let period = EconomicsPeriod(start: date.addingTimeInterval(-1), end: date.addingTimeInterval(1))
+        let cold = EconomicsEventSelection.select(from: telemetry, period: period)
+        XCTAssertEqual(cold.eventsInPeriod.map(\.recordedCostUSD), [0])
+
+        let made = try makeTestIndexDB()
+        defer { made.cleanup() }
+        let key = EconomicsTelemetryIndexKey(source: .opencode, sessionID: "ses_native")
+        try await made.db.upsertEconomicsTelemetry(EconomicsTelemetryIndexEntry(
+            source: key.source, sessionID: key.sessionID, revisionKey: evidence.revisionKey,
+            parserVersion: SessionTelemetry.parserVersion, durableAccountHash: nil,
+            referenceDate: Date(timeIntervalSince1970: 100), telemetry: telemetry))
+        let matching = try await made.db.economicsTelemetryLookups(keys: [key], periodStart: period.start, periodEnd: period.end)
+        let stored = try XCTUnwrap(matching.first?.telemetry)
+        XCTAssertEqual(EconomicsEventSelection.select(from: stored, period: period).eventsInPeriod, cold.eventsInPeriod)
+        let outside = try await made.db.economicsTelemetryLookups(
+            keys: [key], periodStart: date.addingTimeInterval(2), periodEnd: date.addingTimeInterval(120))
+        XCTAssertNil(outside.first?.telemetry)
+    }
+
+    func testLegacyTotalOnlyRowRetainsCostWithoutInventingTokenComponents() async throws {
+        try createV1Tables()
+        try exec("""
+        DROP TABLE part;
+        INSERT INTO session VALUES ('ses_legacy', 'proj', NULL, 's', '/tmp', 'Legacy', '1.0',
+            1000, 3000, NULL, NULL);
+        INSERT INTO message VALUES ('legacy_total', 'ses_legacy', 2000, 2000,
+            '{"role":"assistant","tokens":{"total":41},"cost":0.004}');
+        """)
+        let engine = SessionTelemetryEngine(priceTable: RunwayPriceTable(loadBundled: true, readCache: false))
+        let result = await engine.telemetry(for: selected("ses_legacy"))
+        let telemetry = try XCTUnwrap(result)
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0.004)
+        XCTAssertEqual(telemetry.usageSummary?.recordedTotalTokens, 41)
+        XCTAssertEqual(telemetry.usageSummary?.hasComponentBreakdown, false)
+        XCTAssertNil(telemetry.sessionOwnedTopLineTokens)
+        XCTAssertNil(telemetry.costEstimate?.apiEquivalentUSD)
+        XCTAssertEqual(telemetry.usageEvents.first?.hasTokenComponents, false)
+    }
+
+    func testLegacyCostOnlyRequestKeepsOtherRequestsPricable() async throws {
+        try createV1Tables()
+        try exec("""
+        DROP TABLE part;
+        INSERT INTO session VALUES ('ses_mixed', 'proj', NULL, 's', '/tmp', 'Mixed', '1.0', 1000, 3000, NULL, NULL);
+        INSERT INTO message VALUES ('with_token_components', 'ses_mixed', 2000, 2000,
+            '{"role":"assistant","modelID":"deepseek-v4.1-flash-free","tokens":{"input":100,"output":10}}');
+        INSERT INTO message VALUES ('with_cost_only', 'ses_mixed', 2500, 2500,
+            '{"role":"assistant","cost":0.004}');
+        """)
+        let telemetry = try await telemetry(for: "ses_mixed")
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0.004)
+        XCTAssertEqual(telemetry.usageSummary?.hasComponentBreakdown, true)
+        XCTAssertEqual(telemetry.sessionOwnedTopLineTokens, 110)
+        XCTAssertNotNil(telemetry.costEstimate?.apiEquivalentUSD)
+    }
+
+    func testSessionListReusesSharedCostLookupAndInvalidatesWALAndPriceChanges() async throws {
+        actor Reads {
+            var count = 0
+            func increment() { count += 1 }
+        }
+        try createV2Tables()
+        try insertNativeV2Session()
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        try exec("""
+        PRAGMA journal_mode=WAL;
+        PRAGMA wal_autocheckpoint=0;
+        WITH RECURSIVE seq(n) AS (SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<2099)
+        INSERT INTO session_message
+        SELECT 'large_' || n, 'ses_native', 'assistant', n, 9030, 9030,
+               json_remove(data, '$.cost')
+        FROM seq, session_message WHERE id='msg_native_a2';
+        """, using: writer)
+        let prices = RunwayPriceTable(loadBundled: true, readCache: false)
+        let engine = SessionTelemetryEngine(priceTable: prices)
+        let reads = Reads()
+        let loader = SessionListCostLoader { session, snapshot in
+            await reads.increment()
+            return await engine.economicsIndexEvidence(for: session, priceSnapshot: snapshot)?.telemetry
+        }
+        let session = selected("ses_native")
+        let original = prices.snapshot()
+        async let first = loader.costs(for: session, prices: original)
+        async let second = loader.costs(for: session, prices: original)
+        let sameRow = await (first, second)
+        XCTAssertEqual(sameRow.0, sameRow.1)
+        XCTAssertEqual(sameRow.0?.recorded, 0)
+        for _ in 0..<8 {
+            let end = await loader.costs(for: session, prices: original)
+            XCTAssertEqual(end, sameRow.0)
+        }
+        let initialCount = await reads.count
+        XCTAssertEqual(initialCount, 1)
+
+        try exec("UPDATE session_message SET data = json_set(data, '$.cost', 0.004) WHERE id = 'msg_native_a1';",
+                 using: writer)
+        let updated = await loader.costs(for: session, prices: original)
+        XCTAssertEqual(updated?.recorded, 0.004)
+        let changed = RunwayPriceSnapshot(models: [:], updatedDate: original.updatedDate, revision: -1,
+                                          manifestFingerprint: "replacement-prices")
+        let repriced = await loader.costs(for: session, prices: changed)
+        XCTAssertEqual(repriced?.recorded, 0.004)
+        XCTAssertNil(repriced?.apiEquivalent)
+        let finalCount = await reads.count
+        XCTAssertEqual(finalCount, 3)
+    }
+
+    func testForkRecordedCostRequiresCreationAndRevisionTracksTypeAndCreation() async throws {
+        try createV2Tables()
+        try insertNativeV2Session()
+        try exec("""
+        UPDATE session_v2 SET parent_id='parent' WHERE id='ses_native';
+        UPDATE session_message SET time_created=0, data=json_set(data, '$.cost', 0.004) WHERE id='msg_native_a1';
+        """)
+        let session = selected("ses_native")
+        let engine = SessionTelemetryEngine(priceTable: RunwayPriceTable(loadBundled: true, readCache: false))
+        let missingCreation = OpenCodeSqliteReader.telemetryRevision(for: session)
+        let unknown = await engine.telemetry(for: session)
+        XCTAssertNil(unknown?.sessionRecordedCostUSD)
+        XCTAssertNotNil(unknown?.usageSummary?.unavailableReason)
+
+        try exec("UPDATE session_message SET time_created=9002 WHERE id='msg_native_a1';")
+        let ownedCreation = OpenCodeSqliteReader.telemetryRevision(for: session)
+        XCTAssertNotEqual(missingCreation, ownedCreation)
+        let corrected = await engine.telemetry(for: session)
+        XCTAssertEqual(corrected?.sessionRecordedCostUSD, 0.004)
+
+        try exec("UPDATE session_message SET type='system' WHERE id='msg_native_a1';")
+        XCTAssertNotEqual(ownedCreation, OpenCodeSqliteReader.telemetryRevision(for: session))
+        let changedType = await engine.telemetry(for: session)
+        XCTAssertEqual(changedType?.sessionRecordedCostUSD, 0)
+    }
+
+    func testCostOnlyCompactionPreservesRecordedSpendAndOtherTokenEvidence() async throws {
+        try createV2Tables()
+        try insertNativeV2Session()
+        try exec("""
+        INSERT INTO session_message VALUES ('cost_only_compaction', 'ses_native', 'compaction', 10, 9070, 9200,
+            '{"time":{"created":9070},"status":"completed","reason":"auto","summary":"s","cost":0.004}');
+        """)
+        let telemetry = try await telemetry(for: "ses_native")
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0.004)
+        XCTAssertEqual(telemetry.usageSummary?.topLineTokens, 171)
+        let completion = Date(timeIntervalSince1970: 9.2)
+        let period = EconomicsPeriod(start: Date(timeIntervalSince1970: 9.15), end: Date(timeIntervalSince1970: 10))
+        let cost = try XCTUnwrap(EconomicsEventSelection.select(from: telemetry, period: period).eventsInPeriod.first)
+        XCTAssertEqual(cost.recordedCostUSD, 0.004)
+        XCTAssertEqual(cost.hasTokenComponents, false)
+        XCTAssertEqual(cost.completedAt, completion)
+    }
+
     func testRevisionChangesWhenASessionMessageRowChanges() async throws {
         try createV2Tables()
         try insertNativeV2Session()
@@ -538,14 +730,16 @@ final class OpenCodeV2StoreTests: XCTestCase {
         try insertNativeV2Session()
         try exec("""
         INSERT INTO session_message VALUES ('msg_no_tokens', 'ses_native', 'assistant', 10, 9070, 9070,
-            '{"time":{"created":9070},"agent":"build","model":{"id":"m","providerID":"p"},"content":[{"type":"text","text":"x"}]}');
+            '{"time":{"created":9070},"agent":"build","model":{"id":"m","providerID":"p"},"cost":0.004,"content":[{"type":"text","text":"x"}]}');
         """)
 
         let telemetry = try await telemetry(for: "ses_native")
         XCTAssertNotNil(telemetry.usageSummary?.unavailableReason,
                         "a step without usage evidence must not leave the other steps' sum looking complete")
         XCTAssertEqual(telemetry.usageSummary?.topLineTokens, 0)
-        XCTAssertTrue(telemetry.usageEvents.isEmpty)
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0.004)
+        XCTAssertTrue(telemetry.usageEvents.allSatisfy { $0.hasTokenComponents == false })
+        XCTAssertNil(telemetry.costEstimate?.apiEquivalentUSD)
     }
 
     func testAssistantStepWithMalformedTokensMakesUsageUnavailable() async throws {
@@ -558,7 +752,9 @@ final class OpenCodeV2StoreTests: XCTestCase {
 
         let telemetry = try await telemetry(for: "ses_native")
         XCTAssertNotNil(telemetry.usageSummary?.unavailableReason)
-        XCTAssertTrue(telemetry.usageEvents.isEmpty)
+        XCTAssertEqual(telemetry.usageEvents.map(\.recordedCostUSD), [0, 0])
+        XCTAssertTrue(telemetry.usageEvents.allSatisfy { $0.topLineTokens == 0 && $0.hasTokenComponents == false })
+        XCTAssertNil(telemetry.costEstimate?.apiEquivalentUSD)
     }
 
     func testCompactionUsageCountsAndCompactionWithoutUsageDoesNot() async throws {

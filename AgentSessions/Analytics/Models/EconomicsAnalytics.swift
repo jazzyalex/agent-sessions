@@ -63,6 +63,8 @@ struct EconomicsObservation: Equatable, Sendable {
     /// proves spend but cannot put that spend in the corresponding hourly rate.
     let apiTimedSeconds: TimeInterval?
     let quotaTimedSeconds: TimeInterval?
+    var recordedCostUSD: Double? = nil
+    var countsTowardsPricingCoverage = true
 }
 
 struct EconomicsPeriod: Equatable, Sendable {
@@ -102,7 +104,7 @@ enum EconomicsTiming {
     /// events after an idle gap remain untimed instead of inventing a duration.
     static func intervals(for events: [TelemetryUsageEvent]) -> [Int: Interval] {
         let ordered = events.enumerated().compactMap { index, event -> (Int, TelemetryUsageEvent, Date)? in
-            guard let end = event.completedAt ?? event.observedAt else { return nil }
+            guard event.topLineTokens > 0, let end = event.completedAt ?? event.observedAt else { return nil }
             return (index, event, end)
         }.sorted { $0.2 < $1.2 }
 
@@ -156,9 +158,7 @@ struct EconomicsEventSelection: Sendable {
         from telemetry: SessionTelemetry,
         period: EconomicsPeriod
     ) -> EconomicsEventSelection {
-        let allEvents = telemetry.usageEvents.filter {
-            $0.ownership == .session && $0.topLineTokens > 0
-        }
+        let allEvents = telemetry.usageEvents.filter(\.hasEconomicsEvidence)
         let eventsInPeriod = allEvents.filter {
             period.containsForTotals($0.completedAt ?? $0.observedAt)
         }
@@ -172,6 +172,7 @@ struct EconomicsConfigurationRow: Identifiable, Equatable, Sendable {
     let apiTimedSeconds: TimeInterval
     let quotaTimedSeconds: TimeInterval
     let apiEquivalentUSD: Double
+    let recordedCostUSD: Double?
     let weeklyQuotaPercentPoints: Double?
     let pricedObservationCount: Int
     let observationCount: Int
@@ -299,6 +300,7 @@ struct EconomicsSnapshot: Equatable, Sendable {
     let rows: [EconomicsConfigurationRow]
     let trendByConfiguration: [String: [EconomicsTrendPoint]]
     let totalAPIEquivalentUSD: Double
+    let recordedCostUSD: Double?
     let quotaPercentPointsBySource: [SessionSource: Double]
     let totalTimedSeconds: TimeInterval
     let coverage: EconomicsCoverage
@@ -312,6 +314,7 @@ struct EconomicsSnapshot: Equatable, Sendable {
         rows: [],
         trendByConfiguration: [:],
         totalAPIEquivalentUSD: 0,
+        recordedCostUSD: nil,
         quotaPercentPointsBySource: [:],
         totalTimedSeconds: 0,
         coverage: EconomicsCoverage(
@@ -406,6 +409,7 @@ enum EconomicsSnapshotBuilder {
         var apiTimedSeconds: TimeInterval = 0
         var quotaTimedSeconds: TimeInterval = 0
         var apiEquivalentUSD = 0.0
+        var recordedCostUSD: Double?
         var timedAPIEquivalentUSD = 0.0
         var weeklyQuotaPercentPoints = 0.0
         var timedWeeklyQuotaPercentPoints = 0.0
@@ -418,10 +422,13 @@ enum EconomicsSnapshotBuilder {
 
         mutating func add(_ observation: EconomicsObservation) {
             sessions.insert(observation.sessionID)
-            totalObservations += 1
+            if observation.countsTowardsPricingCoverage { totalObservations += 1 }
             if let api = observation.apiEquivalentUSD, api.isFinite, api >= 0 {
                 apiEquivalentUSD += api
                 pricedObservations += 1
+            }
+            if let cost = observation.recordedCostUSD, cost.isFinite, cost >= 0 {
+                recordedCostUSD = (recordedCostUSD ?? 0) + cost
             }
             if let quota = observation.weeklyQuotaPercentPoints,
                quota.isFinite, quota >= 0 {
@@ -513,6 +520,7 @@ enum EconomicsSnapshotBuilder {
                 apiTimedSeconds: aggregate.apiTimedSeconds,
                 quotaTimedSeconds: aggregate.quotaTimedSeconds,
                 apiEquivalentUSD: aggregate.apiEquivalentUSD,
+                recordedCostUSD: aggregate.recordedCostUSD,
                 weeklyQuotaPercentPoints: aggregate.hasQuota ? aggregate.weeklyQuotaPercentPoints : nil,
                 pricedObservationCount: aggregate.pricedObservations,
                 observationCount: aggregate.totalObservations,
@@ -555,6 +563,7 @@ enum EconomicsSnapshotBuilder {
             rows: rows,
             trendByConfiguration: trend,
             totalAPIEquivalentUSD: total.apiEquivalentUSD,
+            recordedCostUSD: total.recordedCostUSD,
             quotaPercentPointsBySource: quotaPercentPointsBySource,
             totalTimedSeconds: total.apiTimedSeconds,
             coverage: coverage,
