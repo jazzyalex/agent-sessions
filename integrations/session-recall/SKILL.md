@@ -29,10 +29,11 @@ tool output, reasoning and text injected by the CLI or IDE are left out.
    ("OAuth refresh", "sparkle appcast", "ENOTFOUND"). All words must appear in
    the same message, so fewer, sharper words match better.
 
-2. **Run the search.** Call the script by its absolute path inside this skill's
-   folder; do not `cd` into the folder first:
+2. **Run the search.** Run `scripts/recall.py` with Python 3 by its absolute
+   path (in this skill's folder, or wherever your agent placed the script);
+   do not `cd` anywhere first, because the user's current folder is kept:
 
-       python3 <this-skill-folder>/scripts/recall.py <words...> [--agent claude|codex|all] [--days 90] [--project <text>] [--limit 10]
+       python3 /absolute/path/to/recall.py <words...> [--agent claude|codex|all] [--days 90] [--project <text>] [--limit 10]
 
    - `--project` keeps sessions whose working-directory path contains the text
      (a case-insensitive substring match on the folder path, not a repo name).
@@ -51,10 +52,10 @@ tool output, reasoning and text injected by the CLI or IDE are left out.
    result has no `resume` line, give its `note` instead (for example, the
    session came from VS Code or its folder is unknown).
 
-5. **If the user wants the content rather than a resume,** run the `show`
-   command printed under the result:
+5. **If the user wants the content rather than a resume,** run the same script
+   with `--show` (the `show:` line under each result has the full command):
 
-       python3 <this-skill-folder>/scripts/recall.py --show <session-id> <words...> [--around 2]
+       python3 /absolute/path/to/recall.py --show <session-id> <words...> [--around 2]
 
    It prints the cleaned messages around each match. Summarize the relevant
    part (decision, fix, command), quoting only what is needed. Open the raw
