@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Search local Claude Code and Codex CLI session logs and print resume commands.
+"""Search local Claude Code and Codex CLI session logs, read the matching
+messages back (--show), and print resume commands.
 
 Read-only and offline: it opens session files under the user's home directory,
 never writes, and makes no network calls. Standard library only. Cold Codex
@@ -768,13 +769,14 @@ def print_text(results, terms):
         print("   matches: {}{}".format(m["match_count"], extra))
         for h in m["matches"]:
             print("   - {}{}: {}".format(h["role"], " (subagent)" if h["subagent"] else "", h["snippet"]))
+        # Reading the old session is the usual next step; resuming it is rarer.
+        if m["id"] and UUID_RE.match(m["id"]):
+            print("   show:    python3 {} --show {} {}".format(
+                shlex.quote(script), m["id"], " ".join(shlex.quote(t) for t in terms)))
         if m["resume"]:
             print("   resume:  " + m["resume"])
         if m["resume_note"]:
             print("   note:    " + m["resume_note"])
-        if m["id"] and UUID_RE.match(m["id"]):
-            print("   show:    python3 {} --show {} {}".format(
-                shlex.quote(script), m["id"], " ".join(shlex.quote(t) for t in terms)))
         print("   file:    " + m["path"])
         print()
 
