@@ -18,12 +18,13 @@ Find where you already solved it: search your past Claude Code and Codex session
 **Long description:**
 Ask your agent "where did I fix that OAuth bug?" or "find the session where we set up the release script" and it searches your local Claude Code and Codex CLI session logs, shows the matching snippets, and gives you the one-line command to resume that conversation.
 
-- Fully local and read-only: no network, no API keys, nothing leaves your machine.
-- Python 3 standard library only; nothing to install.
-- Filters by agent, project folder and date range.
-- Instructs the agent never to repeat secrets found in old transcripts.
+- Local and read-only: the script makes no network calls and needs no API keys. Matched snippets are shown to your agent like any other tool output.
+- Python 3 standard library only; nothing to install. Resume commands are for a POSIX shell (macOS, Linux).
+- Searches what you typed and what the agent replied, without tool output or IDE boilerplate.
+- Filters by agent, project folder and the last N days.
+- Masks common secret formats in snippets and tells the agent never to repeat secrets found in old transcripts.
 
-Want a full UI? Session Recall comes from the makers of **Agent Sessions**, a free, open-source macOS app that browses, searches and resumes sessions from 16 coding-agent formats, with analytics and a live quota meter: https://github.com/jazzyalex/agent-sessions
+Want a full UI? Session Recall comes from the makers of **Agent Sessions**, a free, open-source macOS app that browses and searches sessions from 16 coding-agent formats, resumes the ones that support it, and adds analytics and a live quota meter: https://github.com/jazzyalex/agent-sessions
 
 **Tags:** session history, claude code, codex, search, resume, productivity, local-first
 
