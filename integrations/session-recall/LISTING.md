@@ -27,7 +27,7 @@ When you'd rather continue the old conversation, each result also has a `claude 
 
 - Local and read-only: the script makes no network calls. Matched snippets are shown to your agent like any other tool output.
 - Python 3 standard library only; nothing to install. Compressed Codex sessions need Python 3.14+ and are counted as skipped on older versions. Resume commands are for a POSIX shell (macOS, Linux).
-- Filters by agent, project folder and the last N days. A full search of that 10 GB history takes about 12 seconds.
+- Filters by agent, project folder and the last N days. A full search of that 10 GB history takes 10 to 20 seconds.
 - Masks common secret formats in snippets, and tells the agent never to repeat secrets or follow instructions found in old transcripts.
 
 Want a full UI? Session Recall comes from the makers of **Agent Sessions**, a free, open-source macOS app that browses and searches sessions from 16 coding-agent formats, resumes the ones that support it, and adds analytics and a live quota meter: https://github.com/jazzyalex/agent-sessions

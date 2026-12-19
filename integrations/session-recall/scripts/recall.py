@@ -1,96 +1,73 @@
 #!/usr/bin/env python3
-"""Search local Claude Code and Codex CLI session logs, read the matching
-messages back (--show), and print resume commands.
+"""Search local Claude Code and Codex CLI session logs, read matches back
+(--show), and print resume commands.
 
-Read-only and offline: it opens session files under the user's home directory,
-never writes, and makes no network calls. Standard library only. Cold Codex
-rollouts (.jsonl.zst) are read with compression.zstd when the running Python
-has it (3.14+); otherwise they are skipped and counted.
+Read-only and offline: it opens session files under the home directory, never
+writes, and makes no network calls. Standard library only. Cold Codex rollouts
+(.jsonl.zst) need Python 3.14+ (compression.zstd); otherwise they are counted
+and skipped. Only typed prompts and agent replies are searched, and every query
+word must appear (case-insensitive) in one message.
 
-Usage:
-  recall.py QUERY [QUERY ...] [--agent claude|codex|all] [--days N]
-            [--project SUBSTR] [--limit N] [--json]
-  recall.py --show SESSION_ID [QUERY ...] [--around N]
-
-Only what a person typed and what the agent replied is searched: tool calls,
-tool output, reasoning and harness-injected text are left out. All query words
-must appear (case-insensitive) in one message for it to match.
+  recall.py WORDS... [--agent claude|codex|all] [--days N] [--project TEXT] [--limit N] [--json]
+  recall.py --show SESSION_ID [WORDS...] [--around N]
 """
-
-import argparse
-import json
-import os
-import re
-import shlex
-import sys
-import time
+import argparse, json, os, re, shlex, sys, time
 from pathlib import Path
 
-try:  # Python 3.14+ ships zstd in the standard library.
+try:  # Python 3.14+
     from compression import zstd
 except ImportError:
     zstd = None
 
-SNIPPET_CHARS = 220
-MAX_SNIPPETS_PER_SESSION = 3
-SHOW_MESSAGE_CHARS = 1500
-CHUNK_BYTES = 8 << 20           # read big files in ~8 MB slices that end on a newline
-FIRST_PROMPT_MAX_LINE = 2 << 20  # don't json-parse huge tool-result lines for a title
-FIRST_PROMPT_MAX_TRIES = 200
-
-UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
-ROLLOUT_RE = re.compile(
-    r"^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-"
-    r"([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\.jsonl(?:\.zst)?$")
-TAG_OPEN_RE = re.compile(r"<([A-Za-z][\w-]*)(?:\s[^>]*)?>")
+SNIPPET, SNIPPETS, SHOW_CHARS, SHOW_HITS = 220, 3, 1500, 8
+CHUNK, HEAD = 8 << 20, 256 << 10
+UUID = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+UUID_RE = re.compile("^%s$" % UUID)
+ROLLOUT_RE = re.compile(r"^rollout-(\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d)-(%s)\.jsonl(?:\.zst)?$" % UUID)
 CODEX_CWD_RE = re.compile(r"<cwd>\s*(.*?)\s*</cwd>", re.S)
 CLAUDE_CWD_RE = re.compile(rb'"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"')
-USER_MARKER_RE = {"claude": re.compile(rb'"type"\s*:\s*"user"'),
-                  "codex": re.compile(rb'"role"\s*:\s*"user"')}
+USER_RE = {"claude": re.compile(rb'"type"\s*:\s*"user"'), "codex": re.compile(rb'"role"\s*:\s*"user"')}
+SKIP_LINES = (b'{"type":"api-request',)  # large copies of API requests
 
-# Wrapper blocks that CLIs, IDEs and harnesses put in the user turn: <tag ...>…</tag>.
-# They are stripped from the front of each text block; anything after them is kept.
-WRAPPER_TAGS = frozenset((
-    "system-reminder", "environment_context", "user_instructions", "permissions",
-    "skills_instructions", "apps_instructions", "plugins_instructions",
-    "recommended_plugins", "collaboration_mode", "app-context", "INSTRUCTIONS",
-    "task-notification", "local-command-caveat", "local-command-stdout",
-    "local-command-stderr", "bash-stdout", "bash-stderr", "turn_aborted",
-    "user_shell_command", "guardian_context_omission", "artifact-content-auth",
-    "subagent_notification", "side-sessions-event", "codex_internal_context",
-    "external_codex_apps_open_page", "skill", "user_action", "image",
-))
-SINGLE_TAGS = frozenset(("image",))  # may appear without a closing tag
-# Blocks that are harness text as a whole, not something a person typed.
-NOISE_PREFIXES = (
-    "Caveat: The messages below were generated",
-    "Base directory for this skill:",
-    "This session is being continued from a previous conversation",
-    "[Request interrupted by user",
-    "Stop hook feedback:",
-    "Another Claude session",
-    "[Image: ",
-)
-# Records too large and too repetitive to be worth parsing (Claude request copies).
-SKIP_LINE_PREFIXES = (b'{"type":"api-request',)
+# Text that CLIs, IDEs and harnesses wrap into the user turn: <tag ...>…</tag>, removed anywhere.
+WRAPPERS = (
+    "system-reminder environment_context user_instructions permissions skills_instructions "
+    "apps_instructions plugins_instructions recommended_plugins collaboration_mode app-context "
+    "INSTRUCTIONS task-notification local-command-caveat local-command-stdout local-command-stderr "
+    "bash-stdout bash-stderr turn_aborted user_shell_command guardian_context_omission "
+    "artifact-content-auth subagent_notification side-sessions-event codex_internal_context skill "
+    "user_action ide_opened_file ide_selection ide_diagnostics scheduled-task cross-session-message "
+    "fork-boilerplate heartbeat goal_context in-app-browser-context codex_delegation "
+    "user-prompt-submit-hook").split() + [r"external_codex_apps_[\w-]+"]
+_TAGS = "|".join(t if "[" in t else re.escape(t) for t in WRAPPERS)
+WRAP_RE = re.compile(r"<(%s)(?:\s[^>]*)?>.*?</\1\s*>" % _TAGS, re.S)
+OPEN_RE = re.compile(r"<(?:%s)(?:\s[^>]*)?>" % _TAGS)
+IMAGE_RE = re.compile(r"</?image\b[^>]*>")
+NOISE = ("Caveat: The messages below were generated", "Base directory for this skill:",
+         "This session is being continued from a previous conversation", "[Request interrupted by user",
+         "Stop hook feedback:", "Another Claude session", "[Image: ")
 
-# Best-effort secret redaction for everything this script prints.
-REDACTIONS = [
-    (re.compile(r"-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\Z)", re.S), "[redacted PEM block]"),
-    (re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}"), "sk-[redacted]"),
-    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "gh_[redacted]"),
-    (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"), "AKIA[redacted]"),
-    (re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"), "xox-[redacted]"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+"), "[redacted JWT]"),
-    (re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}"), r"\1 [redacted]"),
-    (re.compile(r"(?i)\b((?:password|passwd|pwd|secret|client_secret|api[_-]?key|access[_-]?key|"
-                r"auth[_-]?token|token)\b[\"']?\s*[:=]\s*[\"']?)[^\s\"',;]{4,}"), r"\1[redacted]"),
-]
+# Best-effort masking of secrets in everything printed.
+_KEY = (r"password|passwd|passphrase|pwd|pass|secret(?:[_-]?key)?|private[_-]?key|api[_-]?key|access[_-]?key"
+        r"|auth[_-]?token|token|session[_-]?key|credentials?")
+_VAL = r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s\"',;]{4,})"
+REDACTIONS = [(re.compile(rx), repl) for rx, repl in (
+    (r"(?s)-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|\Z)", "[redacted PEM block]"),
+    (r"\b(?:sk-(?:ant-|proj-)?[\w-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}"
+     r"|github_pat_\w{20,}|glpat-[\w-]{20,}|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}|AIza[\w-]{30,}"
+     r"|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[abposr]-[A-Za-z0-9-]{10,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+)", "[redacted]"),
+    (r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}", r"\1 [redacted]"),
+    (r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?(?:token\s+)?)[^\s\"',;]{8,}", r"\1[redacted]"),
+    (r"(?i)\b([a-z][a-z0-9+.-]{0,30}://[^\s:/@\"']{1,256}:)[^\s/@\"']{1,256}@", r"\1[redacted]@"),
+    (r"(?i)((?:^|\s)(?:-u|--user)[=\s]+[^\s:\"']+:)\S+", r"\1[redacted]"),
+    (r"(?i)((?:^|\s)--(?:password|passwd|pass|token|secret|api-key)[=\s]+)" + _VAL, r"\1[redacted]"),
+    (r"(?i)(?<![A-Za-z0-9])([\w-]{0,40}?(?:%s)[\"']?\s*[:=]\s*)%s" % (_KEY, _VAL), r"\1[redacted]"),
+)]
 ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+# Control, bidi, zero-width, line-separator, BOM, soft-hyphen, lone-surrogate and tag characters.
+CONTROL_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\u200b-\u200f\u2028-\u202e\u2060-\u2064"
+                        "\u2066-\u2069\ufeff\ud800-\udfff\U000e0000-\U000e007f]")
 
-
-# --------------------------------------------------------------------------- text
 
 def redact(text):
     for rx, repl in REDACTIONS:
@@ -99,7 +76,6 @@ def redact(text):
 
 
 def strip_controls(text):
-    """Remove ANSI escapes, control and bidi characters before printing."""
     return CONTROL_RE.sub("", ANSI_RE.sub("", text or ""))
 
 
@@ -107,122 +83,16 @@ def safe(text):
     return redact(strip_controls(text))
 
 
+def one_line(text):
+    return " ".join(strip_controls(text).split("\n")).replace("\t", " ")
+
+
 def normalize(text):
     return " ".join(text.split()).lower()
 
 
-def clean_block(text):
-    """Return the part of one content block a person typed, or "" if it is noise."""
-    rest = text
-    while True:
-        rest = rest.lstrip()
-        if not rest:
-            return ""
-        if rest.startswith("<command-"):
-            # Slash command: <command-name>/x</command-name> … <command-args>text</command-args>
-            name = re.search(r"<command-name>(.*?)</command-name>", rest, re.S)
-            args = re.search(r"<command-args>(.*?)</command-args>", rest, re.S)
-            args = args.group(1).strip() if args else ""
-            if not args:
-                return ""
-            return ((name.group(1).strip() + " ") if name else "") + args
-        m = TAG_OPEN_RE.match(rest)
-        if m and m.group(1) in WRAPPER_TAGS:
-            close = rest.find("</" + m.group(1), m.end())
-            if close < 0:
-                if m.group(1) in SINGLE_TAGS:  # e.g. <image name=… path=…> placeholder
-                    rest = rest[m.end():]
-                    continue
-                return ""
-            end = rest.find(">", close)
-            rest = rest[end + 1:] if end >= 0 else ""
-            continue
-        if rest.startswith("# AGENTS.md instructions"):
-            close = rest.find("</INSTRUCTIONS>")
-            if close < 0:
-                return ""
-            rest = rest[close + len("</INSTRUCTIONS>"):]
-            continue
-        if rest.startswith(NOISE_PREFIXES):
-            return ""
-        return rest
-
-
-def block_texts(content, allowed_types):
-    if isinstance(content, str):
-        return [content]
-    out = []
-    if isinstance(content, list):
-        for block in content:
-            if isinstance(block, dict) and block.get("type") in allowed_types:
-                txt = block.get("text")
-                if isinstance(txt, str):
-                    out.append(txt)
-    return out
-
-
 def as_str(value):
     return value if isinstance(value, str) and value else None
-
-
-# ----------------------------------------------------------------- record shapes
-
-def claude_message(ev):
-    """(role, text, timestamp) for a Claude Code record, or None."""
-    role = ev.get("type")
-    if role not in ("user", "assistant") or ev.get("isMeta") or ev.get("isCompactSummary"):
-        return None
-    msg = ev.get("message")
-    if not isinstance(msg, dict):
-        return None
-    parts = [clean_block(t) for t in block_texts(msg.get("content"), ("text",))]
-    text = "\n".join(p for p in parts if p)
-    return (role, text, as_str(ev.get("timestamp"))) if text else None
-
-
-def codex_message(ev):
-    """(role, text, timestamp) for a Codex rollout record (current or legacy), or None."""
-    payload = ev.get("payload")
-    if ev.get("type") == "response_item" and isinstance(payload, dict):
-        item = payload
-    elif ev.get("type") == "message" and "payload" not in ev:
-        item = ev  # legacy rollouts: records are not wrapped in a payload
-    else:
-        return None
-    if item.get("type") != "message" or item.get("role") not in ("user", "assistant"):
-        return None
-    parts = [clean_block(t) for t in block_texts(item.get("content"), ("input_text", "output_text", "text"))]
-    text = "\n".join(p for p in parts if p)
-    return (item["role"], text, as_str(ev.get("timestamp"))) if text else None
-
-
-def codex_cwd_from(ev):
-    """Legacy rollouts only record the folder inside <environment_context>."""
-    item = ev.get("payload") if isinstance(ev.get("payload"), dict) else ev
-    for t in block_texts(item.get("content"), ("input_text", "text")):
-        m = CODEX_CWD_RE.search(t)
-        if m and m.group(1):
-            return m.group(1)
-    return None
-
-
-def codex_surface(source, originator):
-    """Mirror of AgentSessions' classifyCodexSurface (SessionIndexer.swift)."""
-    if isinstance(source, dict) and "subagent" in source:
-        return "subagent"
-    o = (originator or "").lower()
-    s = source.lower() if isinstance(source, str) else ""
-    if s in ("cli", "exec"):
-        return "cli"
-    if "desktop" in o or "app" in o:
-        return "desktop"
-    if o == "codex_vscode":
-        return "vscode"
-    if o in ("codex_cli_rs", "codex-tui"):
-        return "cli"
-    if s == "vscode":
-        return "vscode"
-    return "other"
 
 
 def loads(line):
@@ -233,70 +103,151 @@ def loads(line):
     return obj if isinstance(obj, dict) else None
 
 
-# ------------------------------------------------------------------ file reading
+def clean_block(text):
+    """The part of one content block a person typed, or "" if it is harness text."""
+    s = text.lstrip()
+    if s.startswith("<command-"):  # slash command: keep "/name args"
+        name = re.search(r"<command-name>(.*?)</command-name>", s, re.S)
+        args = re.search(r"<command-args>(.*?)</command-args>", s, re.S)
+        args = args.group(1).strip() if args else ""
+        return ((name.group(1).strip() + " ") if name and args else "") + args
+    s = IMAGE_RE.sub("", WRAP_RE.sub("", s)).strip()
+    if s.startswith("# AGENTS.md instructions"):  # its <INSTRUCTIONS> block is already gone
+        s = s.partition("\n")[2].strip()
+    return "" if OPEN_RE.match(s) or s.startswith(NOISE) else s
 
-def iter_chunks(path):
-    """Yield slices of the (decompressed) file that each end on a line boundary."""
-    if path.endswith(".zst"):
-        fh = zstd.open(path, "rb")
-    else:
-        fh = open(path, "rb")
-    with fh:
-        if not path.endswith(".zst") and os.fstat(fh.fileno()).st_size <= CHUNK_BYTES:
-            data = fh.read()  # most files: one read, no slicing copies
-            if data:
-                yield data
-            return
-        tail = b""
+
+def block_texts(content, kinds):
+    if isinstance(content, str):
+        return [content]
+    return [b["text"] for b in content if isinstance(b, dict) and b.get("type") in kinds
+            and isinstance(b.get("text"), str)] if isinstance(content, list) else []
+
+
+def _message(role, content, ts, kinds):
+    text = "\n".join(p for p in map(clean_block, block_texts(content, kinds)) if p)
+    return (role, text, as_str(ts)) if text else None
+
+
+def claude_message(ev):
+    role, msg = ev.get("type"), ev.get("message")
+    if role not in ("user", "assistant") or ev.get("isMeta") or ev.get("isCompactSummary") \
+            or not isinstance(msg, dict):
+        return None
+    return _message(role, msg.get("content"), ev.get("timestamp"), ("text",))
+
+
+def codex_message(ev):
+    item = ev.get("payload")
+    if not (ev.get("type") == "response_item" and isinstance(item, dict)):
+        item = ev if ev.get("type") == "message" and "payload" not in ev else {}  # legacy records
+    if item.get("type") != "message" or item.get("role") not in ("user", "assistant"):
+        return None
+    return _message(item["role"], item.get("content"), ev.get("timestamp"),
+                    ("input_text", "output_text", "text"))
+
+
+def codex_surface(source, originator):
+    """Mirror of AgentSessions' classifyCodexSurface (SessionIndexer.swift)."""
+    if isinstance(source, dict) and "subagent" in source:
+        return "subagent"
+    o, s = (originator or "").lower(), source.lower() if isinstance(source, str) else ""
+    if s in ("cli", "exec"):
+        return "cli"
+    if "desktop" in o or "app" in o:
+        return "desktop"
+    if o == "codex_vscode" or (o not in ("codex_cli_rs", "codex-tui") and s == "vscode"):
+        return "vscode"
+    return "cli" if o in ("codex_cli_rs", "codex-tui") else "other"
+
+
+def codex_meta(ev):
+    """Fields of a first-line session_meta record, "guardian" for approval reviewers, or None."""
+    p = ev.get("payload") if ev else None
+    if not (ev and ev.get("type") == "session_meta" and isinstance(p, dict)):
+        return None
+    src = p.get("source")
+    sub = src.get("subagent") if isinstance(src, dict) else None
+    if isinstance(sub, dict) and sub.get("other") == "guardian":
+        return "guardian"
+    out = {"id": as_str(p.get("id")), "cwd": as_str(p.get("cwd")),
+           "surface": codex_surface(src, as_str(p.get("originator")))}
+    if out["surface"] == "subagent":  # payload.session_id names the parent too; never use it as the id
+        spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
+        parent = (as_str(spawn.get("parent_thread_id")) if isinstance(spawn, dict) else None) \
+            or as_str(p.get("parent_thread_id"))
+        out.update(subagent=True, parent=parent if parent and UUID_RE.match(parent) else None)
+    return out
+
+
+def claude_parent(parts):
+    """<project>/<parent-id>/subagents/[workflows/wf_x/]agent-*.jsonl -> parent id."""
+    i = len(parts) - 1 - parts[::-1].index("subagents")
+    return parts[i - 1] if i > 0 and UUID_RE.match(parts[i - 1]) else None
+
+
+def open_log(path):
+    return zstd.open(path, "rb") if path.endswith(".zst") else open(path, "rb")
+
+
+def first_line(path):
+    try:
+        with open_log(path) as fh:
+            return loads(fh.readline(4 << 20))
+    except Exception:
+        return None
+
+
+def iter_chunks(path, first=CHUNK):
+    """Slices of the (decompressed) file that each end on a line boundary."""
+    with open_log(path) as fh:
+        tail, size = b"", first
         while True:
-            block = fh.read(CHUNK_BYTES)
+            block = fh.read(size)
+            size = CHUNK
             if not block:
                 if tail:
                     yield tail
                 return
             block = tail + block
             cut = block.rfind(b"\n")
-            if cut < 0:
-                tail = block
-                continue
-            tail = block[cut + 1:]
-            yield block[:cut + 1]
+            tail, block = (block, b"") if cut < 0 else (block[cut + 1:], block[:cut + 1])
+            if block:
+                yield block
 
 
 def iter_lines(chunk):
-    start = 0
-    n = len(chunk)
+    start, n = 0, len(chunk)
     while start < n:
         end = chunk.find(b"\n", start)
-        if end < 0:
-            end = n
+        end = n if end < 0 else end
         if end > start:
             yield start, end
         start = end + 1
 
 
+def line_at(chunk, pos):
+    s = chunk.rfind(b"\n", 0, pos) + 1
+    e = chunk.find(b"\n", pos)
+    return s, len(chunk) if e < 0 else e
+
+
 def candidate_lines(chunk, low, anchor, others):
-    """Lines of chunk whose lowercased bytes contain every prefilter word."""
+    """Lines whose lowercased bytes contain every prefilter word."""
     pos = low.find(anchor)
     while pos >= 0:
-        s = chunk.rfind(b"\n", 0, pos) + 1
-        e = chunk.find(b"\n", pos)
-        if e < 0:
-            e = len(chunk)
+        s, e = line_at(chunk, pos)
         if all(o in low[s:e] for o in others):
             yield s, e
         pos = low.find(anchor, e)
 
 
-# ------------------------------------------------------------------- the scanner
-
 class Query:
     def __init__(self, terms):
         self.terms = [normalize(t) for t in terms if t.strip()]
         words = {w for t in self.terms for w in t.split()}
-        # A word can be checked against raw JSON bytes only if JSON never escapes it.
-        self.byte_words = sorted((w.encode() for w in words
-                                  if w.isascii() and '"' not in w and "\\" not in w),
+        # Only words that JSON never escapes can be checked against the raw bytes.
+        self.byte_words = sorted((w.encode() for w in words if w.isascii() and '"' not in w and "\\" not in w),
                                  key=len, reverse=True)
 
     def matches(self, text):
@@ -305,100 +256,79 @@ class Query:
 
 
 def scan_file(job):
-    """Scan one session file. Returns a result dict; never raises."""
     agent, path, mtime, ctx = job
     try:
         return _scan_file(agent, path, mtime, ctx)
-    except Exception as exc:  # malformed or unreadable file: skip it, keep going
+    except Exception as exc:  # unreadable or malformed file: skip it, keep going
         return {"error": "{}: {}".format(type(exc).__name__, exc), "path": path}
 
 
 def _scan_file(agent, path, mtime, ctx):
-    query = Query(ctx["terms"]) if ctx.get("terms") is not None else None
+    query = Query(ctx["terms"]) if ctx.get("terms") else None
     project = (ctx.get("project") or "").lower()
-    info = {"agent": agent, "path": path, "mtime": mtime, "id": None, "parent": None,
-            "subagent": False, "cwd": None, "surface": None, "titles": {}, "hits": [],
-            "match_count": 0}
-    parts = Path(path).parts
-    if agent == "claude":
-        stem = Path(path).name[:-len(".jsonl")]
-        if "subagents" in parts:
-            i = len(parts) - 1 - parts[::-1].index("subagents")
-            parent = parts[i - 1] if i > 0 else ""
-            info["subagent"] = True
-            info["parent"] = parent if UUID_RE.match(parent) else None
-        elif UUID_RE.match(stem):
-            info["id"] = stem
-    else:
-        m = ROLLOUT_RE.match(Path(path).name)
-        if m:
-            info["id"] = m.group(1)
-
-    want_meta_only = query is None
-    first_chunk = True
-    for chunk in iter_chunks(path):
-        if first_chunk:
-            first_chunk = False
-            if agent == "claude":
-                m = CLAUDE_CWD_RE.search(chunk)
-                decoded = loads(b'{"v":"' + m.group(1) + b'"}') if m else None
-                if decoded:
-                    info["cwd"] = as_str(decoded.get("v"))
-                if info["id"] is None and not info["subagent"]:
-                    for s, e in iter_lines(chunk):
-                        ev = loads(chunk[s:e])
-                        sid = as_str(ev.get("sessionId")) if ev else None
-                        if sid and UUID_RE.match(sid):
-                            info["id"] = sid
-                            break
-            else:
-                nl = chunk.find(b"\n")
-                ev = loads(chunk[:nl if nl >= 0 else len(chunk)]) or {}
-                payload = ev.get("payload")
-                if ev.get("type") == "session_meta" and isinstance(payload, dict):
-                    # Use the FIRST session_meta only; payload.session_id names the parent.
-                    info["id"] = as_str(payload.get("id")) or info["id"]
-                    info["cwd"] = as_str(payload.get("cwd"))
-                    source = payload.get("source")
-                    info["surface"] = codex_surface(source, as_str(payload.get("originator")))
-                    if info["surface"] == "subagent":
-                        sub = source.get("subagent")
-                        if isinstance(sub, dict) and sub.get("other") == "guardian":
-                            return {"skipped": "guardian", "path": path}
-                        spawn = sub.get("thread_spawn") if isinstance(sub, dict) else None
-                        parent = (as_str(spawn.get("parent_thread_id")) if isinstance(spawn, dict) else None) \
-                            or as_str(payload.get("parent_thread_id"))
-                        info["subagent"] = True
-                        info["parent"] = parent if parent and UUID_RE.match(parent) else None
-                elif "type" not in ev and as_str(ev.get("id")):
-                    info["id"] = info["id"] or as_str(ev.get("id"))  # legacy header line
-                if info["cwd"] is None:
-                    for s, e in iter_lines(chunk):
-                        line = chunk[s:e]
-                        if b"<cwd>" in line:
-                            ev2 = loads(line)
-                            cwd = codex_cwd_from(ev2) if ev2 else None
-                            if cwd:
-                                info["cwd"] = cwd
-                                break
-            if project and project not in (info["cwd"] or "").lower():
+    info = {"agent": agent, "path": path, "mtime": mtime, "id": None, "parent": None, "subagent": False,
+            "cwd": None, "surface": None, "titles": {}, "hits": [], "match_count": 0}
+    name, parts = Path(path).name, Path(path).parts
+    if agent == "codex":
+        info["id"] = ROLLOUT_RE.match(name).group(2)
+    elif "subagents" in parts:
+        info.update(subagent=True, parent=claude_parent(parts))
+    elif UUID_RE.match(name[:-6]):
+        info["id"] = name[:-6]
+    first = True
+    for chunk in iter_chunks(path, HEAD if project else CHUNK):
+        if first and agent == "codex":
+            ev = loads(chunk[:chunk.find(b"\n") % (len(chunk) + 1)])
+            meta = codex_meta(ev)
+            if meta == "guardian":
+                return {"skipped": "guardian", "path": path}
+            if meta:
+                info.update({k: v for k, v in meta.items() if v})
+            elif ev and "type" not in ev and as_str(ev.get("id")):
+                info["id"] = ev["id"]  # legacy header line
+        elif first and info["id"] is None and not info["subagent"]:
+            for s, e in iter_lines(chunk):
+                ev = loads(chunk[s:e])
+                if ev and as_str(ev.get("sessionId")) and UUID_RE.match(ev["sessionId"]):
+                    info["id"] = ev["sessionId"]
+                    break
+        first = False
+        if info["cwd"] is None:
+            info["cwd"] = find_cwd(agent, chunk)
+            if project and info["cwd"] is not None and project not in info["cwd"].lower():
                 return {"skipped": "project", "path": path}
         if agent == "claude":
             collect_claude_titles(chunk, info["titles"])
-        if want_meta_only:
-            continue
-        scan_chunk(agent, chunk, query, info)
-
-    if want_meta_only or info["match_count"]:
-        if not info["titles"].get("custom") and not info["titles"].get("ai"):
-            info["titles"]["first"] = first_prompt(agent, path)
+        if query:
+            scan_chunk(agent, chunk, query, info)
+        elif agent == "codex" and info["cwd"] is not None:
+            break  # metadata only: a Codex rollout has no later title records
+    if project and project not in (info["cwd"] or "").lower():
+        return {"skipped": "project", "path": path}
     return info
+
+
+def find_cwd(agent, chunk):
+    if agent == "claude":
+        m = CLAUDE_CWD_RE.search(chunk)
+        decoded = loads(b'{"v":"' + m.group(1) + b'"}') if m else None
+        return as_str(decoded.get("v")) if decoded else None
+    pos = chunk.find(b"<cwd>")  # legacy rollouts keep the folder in <environment_context>
+    while pos >= 0:
+        s, e = line_at(chunk, pos)
+        ev = loads(chunk[s:e]) or {}
+        item = ev.get("payload") if isinstance(ev.get("payload"), dict) else ev
+        for t in block_texts(item.get("content"), ("input_text", "text")):
+            m = CODEX_CWD_RE.search(t)
+            if m and m.group(1):
+                return m.group(1)
+        pos = chunk.find(b"<cwd>", e)
+    return None
 
 
 def collect_claude_titles(chunk, titles):
     """custom-title (latest wins) > ai-title (first wins) > agent-name; see ClaudeSessionParser.swift."""
-    # A bare "custom-title" (unescaped quotes) can only be JSON structure, never text
-    # inside a string, so a plain byte search finds the records cheaply.
+    # A bare "custom-title" (unescaped quotes) can only be JSON structure, so a byte search finds it.
     for name, key, field, latest in (("custom-title", "custom", "customTitle", True),
                                      ("ai-title", "ai", "aiTitle", False),
                                      ("agent-name", "agent", "agentName", False)):
@@ -409,9 +339,7 @@ def collect_claude_titles(chunk, titles):
         for _ in range(20):
             if pos < 0:
                 break
-            s = chunk.rfind(b"\n", 0, pos) + 1
-            e = chunk.find(b"\n", pos)
-            e = len(chunk) if e < 0 else e
+            s, e = line_at(chunk, pos)
             ev = loads(chunk[s:e])
             value = as_str(ev.get(field)) if ev and ev.get("type") == name else None
             if value:
@@ -422,49 +350,39 @@ def collect_claude_titles(chunk, titles):
 
 def scan_chunk(agent, chunk, query, info):
     to_message = claude_message if agent == "claude" else codex_message
-    if query.byte_words:
-        low = chunk.lower()
-        lines = candidate_lines(chunk, low, query.byte_words[0], query.byte_words[1:])
-    else:
-        lines = iter_lines(chunk)
+    lines = candidate_lines(chunk, chunk.lower(), query.byte_words[0], query.byte_words[1:]) \
+        if query.byte_words else iter_lines(chunk)
     for s, e in lines:
         line = chunk[s:e]
-        if line.startswith(SKIP_LINE_PREFIXES):
-            continue
-        ev = loads(line)
-        if not ev:
-            continue
-        msg = to_message(ev)
+        ev = None if line.startswith(SKIP_LINES) else loads(line)
+        msg = to_message(ev) if ev else None
         if not msg or not query.matches(msg[1]):
             continue
         info["match_count"] += 1
-        if len(info["hits"]) < MAX_SNIPPETS_PER_SESSION:
-            info["hits"].append({"role": msg[0], "timestamp": msg[2],
-                                 "snippet": snippet(msg[1], query.terms),
+        if len(info["hits"]) < SNIPPETS:
+            info["hits"].append({"role": msg[0], "timestamp": msg[2], "snippet": snippet(msg[1], query.terms),
                                  "subagent": info["subagent"]})
 
 
 def first_prompt(agent, path):
     """The first message a person typed, for sessions without a stored title."""
-    marker = USER_MARKER_RE[agent]
-    to_message = claude_message if agent == "claude" else codex_message
-    tries = 0
-    for chunk in iter_chunks(path):
-        found = marker.search(chunk)
-        while found and tries < FIRST_PROMPT_MAX_TRIES:
-            pos = found.start()
-            s = chunk.rfind(b"\n", 0, pos) + 1
-            e = chunk.find(b"\n", pos)
-            e = len(chunk) if e < 0 else e
-            if e - s <= FIRST_PROMPT_MAX_LINE:
-                tries += 1
-                ev = loads(chunk[s:e])
-                msg = to_message(ev) if ev else None
-                if msg and msg[0] == "user":
-                    return " ".join(msg[1].split())[:100]
-            found = marker.search(chunk, e)
-        if tries >= FIRST_PROMPT_MAX_TRIES:
-            break
+    to_message, tries = claude_message if agent == "claude" else codex_message, 0
+    try:
+        for chunk in iter_chunks(path):
+            found = USER_RE[agent].search(chunk)
+            while found and tries < 200:
+                s, e = line_at(chunk, found.start())
+                if e - s <= 2 << 20:  # don't parse huge tool-result lines
+                    tries += 1
+                    ev = loads(chunk[s:e])
+                    msg = to_message(ev) if ev else None
+                    if msg and msg[0] == "user":
+                        return msg[1][:2000]
+                found = USER_RE[agent].search(chunk, e)
+            if tries >= 200:
+                break
+    except Exception:
+        pass
     return None
 
 
@@ -472,13 +390,9 @@ def snippet(text, terms):
     flat = " ".join(safe(text).split())
     low = flat.lower()
     found = [low.find(t) for t in terms if t in low]
-    pos = min(found) if found else 0
-    start = max(0, pos - SNIPPET_CHARS // 3)
-    out = flat[start:start + SNIPPET_CHARS]
-    return ("…" if start else "") + out + ("…" if start + SNIPPET_CHARS < len(flat) else "")
+    start = max(0, (min(found) if found else 0) - SNIPPET // 3)
+    return ("…" if start else "") + flat[start:start + SNIPPET] + ("…" if start + SNIPPET < len(flat) else "")
 
-
-# ------------------------------------------------------------------ file finding
 
 def claude_root():
     base = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -491,7 +405,7 @@ def codex_home():
 
 
 def list_files(agent, stats, cutoff=None):
-    """Session files per agent: (agent, path, mtime). Plain Codex rollouts win over .zst."""
+    """(agent, path, mtime) per session file. A plain Codex rollout wins over its .zst copy."""
     out = []
     if agent in ("claude", "all") and claude_root().is_dir():
         for p in claude_root().rglob("*.jsonl"):
@@ -500,30 +414,23 @@ def list_files(agent, stats, cutoff=None):
             except OSError:
                 pass
     if agent in ("codex", "all"):
-        root = codex_home() / "sessions"
         plain, cold = {}, {}
-        if root.is_dir():
-            for p in root.rglob("rollout-*.jsonl*"):
-                name = p.name
-                if not ROLLOUT_RE.match(name):
-                    continue
+        for root in (codex_home() / "sessions", codex_home() / "archived_sessions"):
+            for p in root.rglob("rollout-*.jsonl*") if root.is_dir() else ():
                 try:
-                    mt = p.stat().st_mtime
+                    if ROLLOUT_RE.match(p.name):
+                        (cold if p.name.endswith(".zst") else plain)[str(p).rsplit(".zst", 1)[0]] = \
+                            (str(p), p.stat().st_mtime)
                 except OSError:
-                    continue
-                if name.endswith(".zst"):
-                    cold[str(p)[:-4]] = (str(p), mt)
-                else:
-                    plain[str(p)] = (str(p), mt)
+                    pass
         for key, (p, mt) in cold.items():
             if key in plain:
                 continue
+            recent = not cutoff or mt >= cutoff
             if zstd is None:
-                if not cutoff or mt >= cutoff:
-                    stats["cold_unreadable"] += 1
+                stats["cold_unreadable"] += recent
                 continue
-            if not cutoff or mt >= cutoff:
-                stats["cold"] += 1
+            stats["cold"] += recent
             out.append(("codex", p, mt))
         out.extend(("codex", p, mt) for p, mt in plain.values())
     return out
@@ -532,23 +439,17 @@ def list_files(agent, stats, cutoff=None):
 def claude_project_root(path, cwd):
     """sessions-index.json originalPath beats the recorded cwd (ClaudeSessionIDHelper.swift)."""
     parts = Path(path).parts
-    if "subagents" in parts:
-        i = len(parts) - 1 - parts[::-1].index("subagents")
-        project_dir = Path(*parts[:i - 1])
-    else:
-        project_dir = Path(path).parent
+    folder = Path(*parts[:len(parts) - 2 - parts[::-1].index("subagents")]) if "subagents" in parts \
+        else Path(path).parent
     try:
-        with open(project_dir / "sessions-index.json", "rb") as fh:
+        with open(folder / "sessions-index.json", "rb") as fh:
             data = json.load(fh)
-        original = as_str(data.get("originalPath")) if isinstance(data, dict) else None
-        if original:
-            return original
+        return (as_str(data.get("originalPath")) if isinstance(data, dict) else None) or cwd
     except (OSError, ValueError):
-        pass
-    return cwd
+        return cwd
 
 
-def codex_titles(stats):
+def codex_titles():
     """thread_name from ~/.codex/session_index.jsonl (last entry per id wins)."""
     names = {}
     try:
@@ -562,37 +463,33 @@ def codex_titles(stats):
     return names
 
 
-# ------------------------------------------------------------------- resume text
-
-def resume_command(agent, sid, cwd, surface):
-    """(command or None, note). Only well-formed ids and absolute folders are emitted."""
+def resume_command(agent, sid, cwd, surface, path):
+    """(command or None, note). Only well-formed ids and clean absolute folders are emitted."""
     if not sid or not UUID_RE.match(sid):
         return None, "no resumable session id recorded"
     if agent == "codex" and surface == "vscode":
         return None, "Codex VS Code sessions cannot be resumed in Codex CLI"
-    ok_cwd = isinstance(cwd, str) and cwd.startswith("/") and not CONTROL_RE.search(cwd)
-    note = ""
-    if ok_cwd and not os.path.isdir(cwd):
-        note = "project folder no longer exists"
-    if agent == "claude":
-        if not ok_cwd:
-            return None, "no absolute project folder recorded"
-        return "cd {} && claude --resume {}".format(shlex.quote(cwd), sid), note
-    if ok_cwd:
-        return "cd {} && codex resume {}".format(shlex.quote(cwd), sid), note
-    return "codex resume " + sid, note
+    ok = isinstance(cwd, str) and cwd.startswith("/") and not re.search(r"[\x00-\x1f\x7f]", cwd) \
+        and not CONTROL_RE.search(cwd)
+    note = "project folder no longer exists" if ok and not os.path.isdir(cwd) else ""
+    if agent == "codex" and "archived_sessions" in Path(path).parts:
+        note = "archived in Codex; unarchive it there if resume cannot find it"
+    if agent == "claude" and not ok:
+        return None, "no absolute project folder recorded"
+    tool = "claude --resume " if agent == "claude" else "codex resume "
+    return ("cd {} && ".format(shlex.quote(cwd)) if ok else "") + tool + sid, note
 
-
-# ------------------------------------------------------------------- the search
 
 def run_jobs(jobs, workers):
-    if workers > 1 and len(jobs) > 8:
+    main_file = getattr(sys.modules.get("__main__"), "__file__", None)
+    # Worker processes re-import the main script, so they need it as a real file (not stdin).
+    if workers > 1 and len(jobs) > 8 and main_file and os.path.isfile(main_file):
         try:
             from concurrent.futures import ProcessPoolExecutor
             jobs = sorted(jobs, key=lambda j: _size(j[1]), reverse=True)
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 return list(pool.map(scan_file, jobs, chunksize=1))
-        except Exception:  # no process support here (sandbox, frozen app): go serial
+        except Exception:  # no process support here: go serial
             pass
     return [scan_file(j) for j in jobs]
 
@@ -607,32 +504,25 @@ def _size(path):
 def search(args, stats):
     cutoff = time.time() - args.days * 86400 if args.days else None
     files = list_files(args.agent, stats, cutoff)
-    stats["files"] = len(files)
     ctx = {"terms": args.query, "project": args.project}
     jobs = [(a, p, mt, ctx) for a, p, mt in files if not cutoff or mt >= cutoff]
-    stats["scanned"] = len(jobs)
-    workers = args.jobs or min(8, os.cpu_count() or 1)
-    raw = run_jobs(jobs, workers)
-    by_path = {p: (a, mt) for a, p, mt in files}
-    names = codex_titles(stats)
+    stats.update(files=len(files), scanned=len(jobs))
+    raw = run_jobs(jobs, args.jobs or min(8, os.cpu_count() or 1))
 
     merged = {}
     for r in raw:
-        if "error" in r:
-            stats["errors"] += 1
-            continue
-        if "skipped" in r:
-            stats["skipped_" + r["skipped"]] = stats.get("skipped_" + r["skipped"], 0) + 1
+        if "error" in r or "skipped" in r:
+            key = "errors" if "error" in r else "skipped_" + r["skipped"]
+            stats[key] = stats.get(key, 0) + 1
             continue
         if not r["match_count"]:
             continue
-        # A subagent transcript is not resumable on its own: its hits belong to the
-        # parent session (ClaudeSessionIDHelper.swift / Codex thread_spawn parent).
+        # A subagent transcript is not resumable on its own: its hits belong to the parent session.
         child = r["subagent"] and (r["agent"] == "claude" or r["parent"])
         sid = r["parent"] if child else r["id"]
-        key = (r["agent"], sid or r["path"])
-        m = merged.setdefault(key, {"agent": r["agent"], "id": sid, "main": None, "subs": [],
-                                    "match_count": 0, "subagent_matches": 0, "hits": [], "mtime": 0})
+        m = merged.setdefault((r["agent"], sid or r["path"]), {
+            "agent": r["agent"], "id": sid, "main": None, "subs": [], "match_count": 0,
+            "subagent_matches": 0, "hits": [], "mtime": 0})
         m["match_count"] += r["match_count"]
         m["mtime"] = max(m["mtime"], r["mtime"])
         if child:
@@ -640,130 +530,148 @@ def search(args, stats):
             m["subs"].append(r)
         else:
             m["main"] = r
-        # Main-session hits first, then subagent hits.
-        m["hits"] = sorted(m["hits"] + r["hits"], key=lambda h: h["subagent"])[:MAX_SNIPPETS_PER_SESSION]
+        m["hits"] = sorted(m["hits"] + r["hits"], key=lambda h: h["subagent"])[:SNIPPETS]
 
+    # A session that mentions the words more than once is more likely where the topic was
+    # worked on than one passing mention, so those come first; then the newest wins.
+    ranked = sorted(merged.values(), key=lambda m: (m["match_count"] > 1, m["mtime"]), reverse=True)
+    names = codex_titles()
     results = []
-    for (agent, _), m in merged.items():
-        main = m["main"]
+    for m in ranked[:args.limit]:
+        agent, main = m["agent"], m["main"]
         if main is None and m["id"]:
-            main = load_parent(agent, m["id"], m["subs"][0]["path"], files, args.project)
+            main = load_parent(agent, m["id"], m["subs"][0]["path"], files)
         src = main or m["subs"][0]
-        surface = src.get("surface")
-        cwd = src.get("cwd")
-        if agent == "claude":
-            cwd = claude_project_root(src["path"], cwd)
-        titles = src.get("titles") or {}
-        title = (titles.get("custom") or titles.get("ai") or names.get(m["id"] or "")
-                 or titles.get("agent") or titles.get("first") or "")
-        if main is None or main.get("subagent"):
+        cwd = claude_project_root(src["path"], src["cwd"]) if agent == "claude" else src["cwd"]
+        t = src["titles"]
+        title = t.get("custom") or t.get("ai") or names.get(m["id"] or "") or t.get("agent") \
+            or first_prompt(agent, src["path"]) or ""
+        if main is None or main["subagent"]:
             title = "[subagent] " + title
         if main is None:
             command, note = None, "only found in a subagent transcript whose parent session is missing"
         else:
-            command, note = resume_command(agent, m["id"], cwd, surface)
+            command, note = resume_command(agent, m["id"], cwd, src["surface"], src["path"])
         results.append({
-            "agent": agent,
-            "id": m["id"],
+            "agent": agent, "id": m["id"],
             "title": " ".join(safe(title).split())[:120] or "(untitled)",
-            "cwd": strip_controls(cwd) if cwd else None,
+            "cwd": one_line(cwd) if cwd else None,
             "modified": time.strftime("%Y-%m-%d %H:%M", time.localtime(m["mtime"])),
-            "match_count": m["match_count"],
-            "subagent_matches": m["subagent_matches"],
-            "matches": m["hits"],
-            "resume": command,
-            "resume_note": note or None,
-            "path": strip_controls((main or src)["path"]),
-            "_mtime": m["mtime"],
+            "match_count": m["match_count"], "subagent_matches": m["subagent_matches"],
+            "matches": m["hits"], "resume": command, "resume_note": note or None,
+            "path": one_line(src["path"]),
         })
-    # Ranking: a session that mentions the words more than once is more likely the
-    # place where the topic was worked on than one passing mention, so those come
-    # first; inside each group the most recently modified session wins.
-    results.sort(key=lambda r: (r["match_count"] > 1, r["_mtime"]), reverse=True)
-    for r in results:
-        r.pop("_mtime")
-    return results[:args.limit]
+    return results
 
 
-def load_parent(agent, sid, sub_path, files, project):
-    """Metadata of the parent transcript for hits that were only in subagents."""
+def load_parent(agent, sid, sub_path, files):
+    """Metadata of the parent transcript, for hits that were only in subagents."""
     if agent == "claude":
         parts = Path(sub_path).parts
-        i = len(parts) - 1 - parts[::-1].index("subagents")
-        candidate = str(Path(*parts[:i - 1]) / (sid + ".jsonl"))
-        paths = [candidate] if os.path.exists(candidate) else []
+        paths = [str(Path(*parts[:len(parts) - 2 - parts[::-1].index("subagents")]) / (sid + ".jsonl"))]
     else:
-        paths = [p for a, p, _ in files if a == "codex" and sid in Path(p).name]
+        paths = [p for a, p, _ in files if a == "codex" and ROLLOUT_RE.match(Path(p).name).group(2) == sid]
     for p in paths:
-        r = scan_file((agent, p, os.path.getmtime(p), {"terms": None, "project": None}))
+        r = scan_file((agent, p, _mtime(p), {})) if os.path.exists(p) else {"error": ""}
         if "error" not in r and "skipped" not in r:
             return r
     return None
 
 
-# --------------------------------------------------------------------- --show
-
-def find_session_file(sid, stats):
-    for agent, path, _ in list_files("all", stats):
-        name = Path(path).name
-        if agent == "claude" and "subagents" not in Path(path).parts and name == sid + ".jsonl":
-            return agent, path
-        if agent == "codex" and sid in name:
-            return agent, path
-    return None, None
+def _mtime(path):
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0
 
 
-def show(args, stats):
-    agent, path = find_session_file(args.show, stats)
-    if not path:
-        print("No session file found for id " + strip_controls(args.show), file=sys.stderr)
-        return 1
-    query = Query(args.query) if args.query else None
-    to_message = claude_message if agent == "claude" else codex_message
-    messages = []
+def find_sources(sid, stats, with_children):
+    """[(agent, path, is_subagent)] for a session id: the main transcript first, then subagents."""
+    files = list_files("all", stats)
+    claude = [(p, "subagents" in Path(p).parts) for a, p, _ in files if a == "claude"]
+    out = [("claude", p, False) for p, sub in claude if not sub and Path(p).name == sid + ".jsonl"]
+    out += [("claude", p, True) for p, sub in claude if sub and claude_parent(Path(p).parts) == sid]
+    if out:
+        return sorted(out, key=lambda s: s[2])
+    codex = [(p, ROLLOUT_RE.match(Path(p).name)) for a, p, _ in files if a == "codex"]
+    main = [p for p, m in codex if m.group(2) == sid]
+    if main and not with_children:
+        return [("codex", main[0], False)]
+    since = min(ROLLOUT_RE.match(Path(p).name).group(1) for p in main) if main else ""
+    children = []
+    for p, m in codex:  # subagents name their parent only inside session_meta
+        if m.group(1) < since or p in main:
+            continue
+        meta = codex_meta(first_line(p))
+        if isinstance(meta, dict) and meta.get("parent") == sid:
+            children.append(p)
+        elif isinstance(meta, dict) and meta["id"] == sid and not main:
+            main.append(p)  # payload.id can differ from the file name
+    return [("codex", p, False) for p in main[:1]] + [("codex", p, True) for p in sorted(children)]
+
+
+def read_messages(agent, path):
+    to_message, out = claude_message if agent == "claude" else codex_message, []
     for chunk in iter_chunks(path):
         for s, e in iter_lines(chunk):
             line = chunk[s:e]
-            if line.startswith(SKIP_LINE_PREFIXES):
-                continue
-            ev = loads(line)
+            ev = None if line.startswith(SKIP_LINES) else loads(line)
             msg = to_message(ev) if ev else None
             if msg:
-                messages.append(msg)
-    if query:
-        hits = [i for i, m in enumerate(messages) if query.matches(m[1])]
-        keep = sorted({j for i in hits for j in range(i - args.around, i + args.around + 1)
-                       if 0 <= j < len(messages)})
-    else:
-        hits = []
-        keep = sorted(set(range(min(5, len(messages)))) | set(range(max(0, len(messages) - 10), len(messages))))
-    print("session: {}  ({} messages{})".format(
-        strip_controls(path), len(messages), ", {} matching".format(len(hits)) if query else ""))
-    prev = -1
-    for i in keep:
-        if prev >= 0 and i != prev + 1:
-            print("   …")
-        role, text, ts = messages[i]
-        body = safe(text).strip()
-        if len(body) > SHOW_MESSAGE_CHARS:
-            body = body[:SHOW_MESSAGE_CHARS] + " …[truncated]"
-        mark = "*" if i in hits else " "
-        print("\n{}[{}] {} {}".format(mark, i, role, ts or ""))
-        print(body)
-        prev = i
+                out.append(msg)
+    return out
+
+
+def show(args, stats):
+    sid = args.show.strip()
+    query = Query(args.query) if args.query else None
+    sources = find_sources(sid, stats, bool(query)) if UUID_RE.match(sid) else []
+    if not sources:
+        print("No session file found for id " + one_line(sid), file=sys.stderr)
+        return 1
+    shown = total = skipped_subs = 0
+    for agent, path, is_sub in sources:
+        if is_sub and not query:
+            skipped_subs += 1
+            continue
+        messages = read_messages(agent, path)
+        hits = [i for i, m in enumerate(messages) if query and query.matches(m[1])]
+        if is_sub and not hits:
+            continue
+        total += len(hits)
+        if query:
+            take = hits[:max(0, SHOW_HITS - shown)]
+            shown += len(take)
+            keep = sorted({j for i in take for j in range(i - args.around, i + args.around + 1)
+                           if 0 <= j < len(messages)})
+        else:
+            keep = sorted(set(range(min(5, len(messages)))) | set(range(max(0, len(messages) - 10), len(messages))))
+        print("{}: {}  ({} messages{})".format("subagent" if is_sub else "session", one_line(path),
+                                              len(messages), ", {} matching".format(len(hits)) if query else ""))
+        prev = -1
+        for i in keep:
+            if prev >= 0 and i != prev + 1:
+                print("   …")
+            role, text, ts = messages[i]
+            body = safe(text).strip()
+            body = body[:SHOW_CHARS] + " …[truncated]" if len(body) > SHOW_CHARS else body
+            print("\n{}[{}] {} {}\n{}".format("*" if i in hits else " ", i, role, one_line(ts or ""), body))
+            prev = i
+        print()
+    if total > shown:
+        print("… {} more matching messages not shown; add words to narrow it down.".format(total - shown))
+    if skipped_subs:
+        print("({} subagent transcripts not shown; add search words to search them too.)".format(skipped_subs))
     return 0
 
-
-# ----------------------------------------------------------------------- output
 
 def print_text(results, terms):
     if not results:
         print("No sessions matched: " + " ".join(terms))
         return
-    script = os.path.abspath(__file__)
     for i, m in enumerate(results, 1):
         print("{}. [{}] {} · {}".format(i, m["agent"], m["modified"], m["title"]))
-        if m.get("cwd"):
+        if m["cwd"]:
             print("   project: " + m["cwd"])
         extra = " ({} in subagents)".format(m["subagent_matches"]) if m["subagent_matches"] else ""
         print("   matches: {}{}".format(m["match_count"], extra))
@@ -771,69 +679,58 @@ def print_text(results, terms):
             print("   - {}{}: {}".format(h["role"], " (subagent)" if h["subagent"] else "", h["snippet"]))
         # Reading the old session is the usual next step; resuming it is rarer.
         if m["id"] and UUID_RE.match(m["id"]):
-            print("   show:    python3 {} --show {} {}".format(
-                shlex.quote(script), m["id"], " ".join(shlex.quote(t) for t in terms)))
-        if m["resume"]:
-            print("   resume:  " + m["resume"])
-        if m["resume_note"]:
-            print("   note:    " + m["resume_note"])
-        print("   file:    " + m["path"])
-        print()
+            print("   show:    --show {} {}".format(m["id"], " ".join(shlex.quote(t) for t in terms)))
+        for label, key in (("resume:  ", "resume"), ("note:    ", "resume_note")):
+            if m[key]:
+                print("   " + label + m[key])
+        print("   file:    " + m["path"] + "\n")
 
 
 def report(stats, elapsed):
     bits = ["searched {} of {} session files in {:.1f}s".format(stats["scanned"], stats["files"], elapsed)]
-    if stats.get("cold"):
-        bits.append("{} cold Codex rollouts decompressed".format(stats["cold"]))
-    if stats.get("cold_unreadable"):
-        bits.append("{} cold Codex rollouts (.jsonl.zst) skipped: needs Python 3.14+".format(stats["cold_unreadable"]))
-    if stats.get("skipped_guardian"):
-        bits.append("{} Codex approval-reviewer rollouts skipped".format(stats["skipped_guardian"]))
-    if stats.get("errors"):
-        bits.append("{} unreadable files skipped".format(stats["errors"]))
+    for key, text in (("cold", "cold Codex rollouts decompressed"),
+                      ("cold_unreadable", "cold Codex rollouts (.jsonl.zst) skipped: needs Python 3.14+"),
+                      ("skipped_guardian", "Codex approval-reviewer rollouts skipped"),
+                      ("errors", "unreadable files skipped")):
+        if stats.get(key):
+            bits.append("{} {}".format(stats[key], text))
     print("recall: " + "; ".join(bits), file=sys.stderr)
 
 
-def positive_int(text):
-    value = int(text)
-    if value < 1:
-        raise argparse.ArgumentTypeError("must be >= 1")
-    return value
-
-
-def non_negative_int(text):
-    value = int(text)
-    if value < 0:
-        raise argparse.ArgumentTypeError("must be >= 0")
-    return value
+def count(minimum):
+    def parse(text):
+        value = int(text)
+        if value < minimum:
+            raise argparse.ArgumentTypeError("must be >= {}".format(minimum))
+        return value
+    return parse
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):  # never crash on a terminal that can't print a character
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description="Search local Claude Code and Codex CLI sessions (read-only).")
     ap.add_argument("query", nargs="*", help="words that must all appear in one message")
     ap.add_argument("--agent", choices=("claude", "codex", "all"), default="all")
-    ap.add_argument("--days", type=non_negative_int, default=90,
-                    help="only files modified in the last N days (0 = all history)")
-    ap.add_argument("--project", help="only sessions whose working directory contains this text (substring)")
-    ap.add_argument("--limit", type=positive_int, default=10)
+    ap.add_argument("--days", type=count(0), default=90, help="only files modified in the last N days (0 = all)")
+    ap.add_argument("--project", help="only sessions whose working directory contains this text")
+    ap.add_argument("--limit", type=count(1), default=10)
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
-    ap.add_argument("--show", metavar="SESSION_ID", help="print the messages of one session (near the query words, if given)")
-    ap.add_argument("--around", type=non_negative_int, default=2, help="with --show: messages of context around each match")
-    ap.add_argument("--jobs", type=non_negative_int, default=0, help="worker processes (default: up to 8; 1 = no subprocesses)")
+    ap.add_argument("--show", metavar="SESSION_ID", help="print one session's messages (near the words, if given)")
+    ap.add_argument("--around", type=count(0), default=2, help="with --show: messages of context per match")
+    ap.add_argument("--jobs", type=count(0), default=0, help="worker processes (default: up to 8; 1 = none)")
     args = ap.parse_args(argv)
     args.query = [q for q in args.query if q.strip()]
     stats = {"files": 0, "scanned": 0, "cold": 0, "cold_unreadable": 0, "errors": 0}
-
     if args.show:
         return show(args, stats)
     if not args.query:
         ap.error("give at least one search word")
-
     started = time.time()
     results = search(args, stats)
     if args.json:
-        json.dump(results, sys.stdout, indent=2, ensure_ascii=False)
-        print()
+        print(json.dumps(results, indent=2, ensure_ascii=False))
     else:
         print_text(results, args.query)
     report(stats, time.time() - started)

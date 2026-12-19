@@ -18,13 +18,15 @@ Supported sources:
 - **Claude Code:** `~/.claude/projects/**/*.jsonl` (or `$CLAUDE_CONFIG_DIR/projects`).
   Subagent transcripts are searched too; their matches are credited to the
   parent session.
-- **Codex CLI:** `~/.codex/sessions/**/rollout-*.jsonl` (or `$CODEX_HOME/sessions`).
+- **Codex CLI:** `~/.codex/sessions/**/rollout-*.jsonl` and
+  `~/.codex/archived_sessions/` (or the same folders under `$CODEX_HOME`).
   Compressed older rollouts (`.jsonl.zst`) are read on Python 3.14+ and
   skipped (with a count) on older Pythons. Codex approval-reviewer rollouts are
   skipped.
 
 Only what a person typed and what the agent replied is searched. Tool calls,
-tool output, reasoning and text injected by the CLI or IDE are left out.
+tool output, reasoning and the known kinds of text that the CLI or IDE adds
+(system reminders, open-file notes, environment blocks) are left out.
 
 ## Procedure
 
@@ -51,13 +53,15 @@ tool output, reasoning and text injected by the CLI or IDE are left out.
    then widen `--days` or drop `--project`. Say plainly if it still finds nothing.
 
 4. **Read the best 1–3 matches.** Pick them by title and snippet, then run the
-   `show:` command printed under each result:
+   script again with the arguments on the result's `show:` line:
 
        python3 /absolute/path/to/recall.py --show <session-id> <words...> [--around 2]
 
-   It prints the cleaned messages around each match. Raise `--around` if the
-   answer is further away. Without search words, `--show` prints the start
-   and the end of the session, where the outcome is usually summed up.
+   It prints the cleaned messages around each match, in the main transcript
+   and in its subagent transcripts, up to 8 matches. Raise `--around` if the
+   answer is further away, or add words if it says more matches were not
+   shown. Without search words, `--show` prints the start and the end of the
+   main transcript, where the outcome is usually summed up.
 
 5. **Bring the knowledge into the current work.** Answer from what you read:
    the fix, the decision and why it was made, the command or setting that
