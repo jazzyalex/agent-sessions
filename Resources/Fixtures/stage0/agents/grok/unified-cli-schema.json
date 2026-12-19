@@ -1,0 +1,97 @@
+{
+  "type_keys": {
+    "unified.block.reasoning": [
+      "providerOptions",
+      "signature",
+      "text",
+      "type"
+    ],
+    "unified.block.text": [
+      "text",
+      "type"
+    ],
+    "unified.block.tool-call": [
+      "args",
+      "toolCallId",
+      "toolName",
+      "type"
+    ],
+    "unified.block.tool-result": [
+      "experimental_content",
+      "result",
+      "toolCallId",
+      "toolName",
+      "type"
+    ],
+    "unified.completed_tool": [],
+    "unified.listingProjection": [
+      "title",
+      "updatedAtMs"
+    ],
+    "unified.manifest": [
+      "createdAtMs",
+      "latestRootBlobIdHex",
+      "manifestVersion",
+      "migratedBlobCount",
+      "origin",
+      "sessionId"
+    ],
+    "unified.message.assistant.blocks": [
+      "content",
+      "id",
+      "providerOptions",
+      "role"
+    ],
+    "unified.message.system.text": [
+      "content",
+      "providerOptions",
+      "role"
+    ],
+    "unified.message.tool.blocks": [
+      "content",
+      "id",
+      "providerOptions",
+      "role"
+    ],
+    "unified.message.user.blocks": [
+      "content",
+      "providerOptions",
+      "role"
+    ],
+    "unified.message.user.text": [
+      "content",
+      "providerOptions",
+      "role"
+    ],
+    "unified.meta": [
+      "createdAtMs",
+      "isArchived",
+      "latestRootBlobIdHex",
+      "origin",
+      "schemaVersion",
+      "sessionId",
+      "title",
+      "updatedAtMs",
+      "workspacePaths"
+    ],
+    "unified.root": [
+      "10:0",
+      "1:2",
+      "21:2",
+      "22:2",
+      "26:0",
+      "27:2",
+      "38:2",
+      "39:0",
+      "46:0",
+      "52:2",
+      "5:2",
+      "8:2",
+      "9:2"
+    ],
+    "unified.turnModel": [
+      "modelId",
+      "parameters"
+    ]
+  }
+}

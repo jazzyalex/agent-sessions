@@ -877,9 +877,7 @@ actor IndexDB {
     func upsertEconomicsTelemetry(_ entry: EconomicsTelemetryIndexEntry) throws {
         guard let db = handle else { throw DBError.openFailed("db closed") }
         let payload = try JSONEncoder().encode(entry.telemetry)
-        let indexedEvents = entry.telemetry.usageEvents.filter {
-            $0.ownership == .session && $0.topLineTokens > 0
-        }
+        let indexedEvents = entry.telemetry.usageEvents.filter(\.hasEconomicsEvidence)
         let deleteSQL = "DELETE FROM economics_telemetry_events WHERE source = ? AND session_id = ?;"
         let sessionSQL =
             """
@@ -940,12 +938,12 @@ actor IndexDB {
                 }
                 defer { sqlite3_finalize(eventStatement) }
                 for (index, event) in indexedEvents.enumerated() {
+                    guard let observedAt = event.completedAt ?? event.observedAt else { continue }
                     sqlite3_reset(eventStatement)
                     sqlite3_clear_bindings(eventStatement)
                     sqlite3_bind_text(eventStatement, 1, entry.source.rawValue, -1, SQLITE_TRANSIENT)
                     sqlite3_bind_text(eventStatement, 2, entry.sessionID, -1, SQLITE_TRANSIENT)
                     sqlite3_bind_int64(eventStatement, 3, Int64(index))
-                    let observedAt = event.completedAt ?? event.observedAt ?? entry.referenceDate
                     sqlite3_bind_double(eventStatement, 4, observedAt.timeIntervalSince1970)
                     guard sqlite3_step(eventStatement) == SQLITE_DONE else {
                         throw DBError.execFailed(String(cString: sqlite3_errmsg(db)))

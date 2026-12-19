@@ -194,18 +194,18 @@ actor SearchIngestService {
     nonisolated static func contentRevision(for session: Session) -> ContentRevision {
         let updated = session.endTime ?? session.startTime ?? Date(timeIntervalSince1970: 0)
         return ContentRevision(updatedMillis: Int64((updated.timeIntervalSince1970 * 1_000.0).rounded()),
-                               extent: Int64(session.eventCount))
+                               extent: Int64(session.storedMessageCount ?? session.eventCount))
     }
 
-    /// Hydration replaces a DB-backed lightweight session's provider message count with
-    /// a rendered event count. The latter is not the identity revision's logical extent,
-    /// so compare it only while the session is still lightweight. The provider refresh
-    /// replaces hydrated rows with fresh lightweight rows, restoring the full two-part
-    /// comparison whenever the authoritative database snapshot changes.
+    /// Compare the provider's logical extent when it is available. A hydrated
+    /// session without a stored count can only supply its expanded event count.
     nonisolated static func contentRevision(_ stored: ContentRevision, matches session: Session) -> Bool {
         let current = contentRevision(for: session)
         guard stored.updatedMillis == current.updatedMillis else { return false }
-        return !session.events.isEmpty || stored.extent == current.extent
+        if session.storedMessageCount != nil || session.events.isEmpty {
+            return stored.extent == current.extent
+        }
+        return true
     }
 
     private let db: IndexDB
@@ -230,14 +230,14 @@ actor SearchIngestService {
         let revisionsByPath: [String: SearchSourceRevision.File]
     }
     private var incompleteJSONLBySource: [SessionSource: IncompleteJSONLState] = [:]
-    /// Sources whose last pass was cancelled or hit a time-dependent/transient
-    /// failure. The provider fingerprint can remain unchanged while a quiet or
-    /// cooldown gate expires, so the monitor must not suppress the next pass.
-    private struct RetryObligation {
-        /// nil means retry on the next monitor pass.
-        let notBefore: Date?
+    /// The provider fingerprint can remain unchanged while a quiet or cooldown
+    /// gate expires. Remember when retries are due, without asking the monitor
+    /// to retry a pass that is still running.
+    private enum RetryState {
+        case running
+        case pending(notBefore: Date?)
     }
-    private var retryObligationBySource: [SessionSource: RetryObligation] = [:]
+    private var retryStateBySource: [SessionSource: RetryState] = [:]
 
     /// Test-only observability: incremented each time the aggregate early-out fires
     /// (i.e. `ingest` returned after the cheap generation check but before touching
@@ -256,17 +256,18 @@ actor SearchIngestService {
     }
 
     func requiresRetry(for source: SessionSource) -> Bool {
-        retryObligationBySource[source] != nil
+        if case .pending = retryStateBySource[source] { return true }
+        return false
     }
 
     func retryIsDue(for source: SessionSource, now: Date = Date()) -> Bool {
-        guard let obligation = retryObligationBySource[source] else { return false }
-        return obligation.notBefore.map { now >= $0 } ?? true
+        guard case .pending(let notBefore) = retryStateBySource[source] else { return false }
+        return notBefore.map { now >= $0 } ?? true
     }
 
 #if DEBUG
     func setRetryObligationForTesting(for source: SessionSource, notBefore: Date?) {
-        retryObligationBySource[source] = RetryObligation(notBefore: notBefore)
+        retryStateBySource[source] = .pending(notBefore: notBefore)
     }
 #endif
 
@@ -311,9 +312,14 @@ actor SearchIngestService {
                 livePathAuthority: LivePathAuthority = .notApplicable) async throws -> Progress {
         let sourceRaw = source.rawValue
         let descriptor = source.descriptor
-        // A thrown or cancelled pass leaves this obligation in place. Only the
-        // completed paths below may clear it.
-        retryObligationBySource[source] = RetryObligation(notBefore: nil)
+        // The coordinator admits one pass per source. Only an exit before the pass
+        // determines its outcome (for example cancellation) needs an immediate retry.
+        retryStateBySource[source] = .running
+        defer {
+            if case .running = retryStateBySource[source] {
+                retryStateBySource[source] = .pending(notBefore: nil)
+            }
+        }
         var preflightRetryRequired = false
 
         // The scan marker and external image-cache invalidations have separate
@@ -394,7 +400,7 @@ actor SearchIngestService {
            lastClean.dbGeneration == dbGenerationAtStart,
            lastClean.aggregate == incomingAggregate {
             earlyOutHitCountForTesting += 1
-            retryObligationBySource[source] = nil
+            retryStateBySource[source] = nil
             return Progress(processed: 0, total: files.count, skipped: files.count)
         }
 
@@ -795,11 +801,11 @@ actor SearchIngestService {
             lastCleanAggregateBySource[sourceRaw] = nil
         }
         if hadRetryableFailure {
-            retryObligationBySource[source] = RetryObligation(
+            retryStateBySource[source] = .pending(
                 notBefore: retryImmediately ? nil : earliestRetryDate
             )
         } else {
-            retryObligationBySource[source] = nil
+            retryStateBySource[source] = nil
         }
 
         return Progress(processed: processed, total: total, skipped: skipped,
@@ -1003,6 +1009,8 @@ struct SearchIngestCoordinator {
         /// An ingest is already running for this source: caller should do nothing:
         /// the in-flight run's `finish()` will report a follow-up is needed.
         case coalesced
+        /// A retry found a reserved or active pass. Its result owns the next retry.
+        case alreadyInFlight
     }
 
     private struct State {
@@ -1015,9 +1023,10 @@ struct SearchIngestCoordinator {
     init() {}
 
     /// Call when a source's refresh completes and search-ingest should run for it.
-    mutating func request(source: SessionSource) -> RequestDecision {
+    mutating func request(source: SessionSource, onlyIfIdle: Bool = false) -> RequestDecision {
         var state = states[source] ?? State()
         if state.inFlight {
+            if onlyIfIdle { return .alreadyInFlight }
             state.pending = true
             states[source] = state
             return .coalesced
@@ -1078,9 +1087,10 @@ actor SearchIngestCoordinatorBox {
     /// just before owner deinitialization from installing work after `cancelAll()`.
     @discardableResult
     func requestTracked(source: SessionSource,
+                        onlyIfIdle: Bool = false,
                         _ operation: @escaping @Sendable () async -> Void) -> SearchIngestCoordinator.RequestDecision? {
         guard acceptsRequests else { return nil }
-        let decision = coordinator.request(source: source)
+        let decision = coordinator.request(source: source, onlyIfIdle: onlyIfIdle)
         guard decision == .startNow else { return decision }
         let task = Task.detached(priority: .utility) {
             await operation()

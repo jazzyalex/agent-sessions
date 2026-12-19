@@ -76,11 +76,6 @@ extension EnvironmentValues {
     }
 }
 
-private struct ExpandedContentSizeKey: PreferenceKey {
-    static let defaultValue: CGSize = .zero
-    static func reduce(value: inout CGSize, nextValue: () -> CGSize) { value = nextValue() }
-}
-
 struct QuotaStripRootView<Expanded: View>: View {
     @ObservedObject var model: QuotaStripModel
     let expandedContent: Expanded
@@ -128,9 +123,12 @@ struct QuotaStripRootView<Expanded: View>: View {
                         })
                 }
                 .fixedSize()
-                .background(GeometryReader { proxy in
-                    Color.clear.preference(key: ExpandedContentSizeKey.self, value: proxy.size)
-                })
+                // `onGeometryChange` rather than a GeometryReader preference: on macOS 26 the
+                // preference never reached `onPreferenceChange`, so the shape stayed at the
+                // remembered default size and clipped taller content.
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                    resizeShape(to: size)
+                }
                 .opacity(model.expanded ? 1 : 0)
                 .scaleEffect(model.expanded ? 1 : 0.98, anchor: .top)
                 .animation(model.expanded ? .easeOut(duration: 0.22).delay(0.08) : .easeIn(duration: 0.1),
@@ -139,17 +137,18 @@ struct QuotaStripRootView<Expanded: View>: View {
             }
         }
         .frame(width: model.panelSize.width, height: model.panelSize.height, alignment: .top)
-        .onPreferenceChange(ExpandedContentSizeKey.self) { size in
-            guard size.width > 0, size.height > 0, size != model.expandedContentSize else { return }
-            // While open, the black shape follows the content (e.g. the right-click toolbar
-            // sliding in) with the same 0.2 s ease instead of jumping to the new size.
-            if model.expanded {
-                withAnimation(Self.contentResize) { model.expandedContentSize = size }
-            } else {
-                model.expandedContentSize = size
-            }
-        }
         .environment(\.colorScheme, .dark)
+    }
+
+    private func resizeShape(to size: CGSize) {
+        guard size.width > 0, size.height > 0, size != model.expandedContentSize else { return }
+        // While open, the black shape follows the content (e.g. the right-click toolbar
+        // sliding in) with the same 0.2 s ease instead of jumping to the new size.
+        if model.expanded {
+            withAnimation(Self.contentResize) { model.expandedContentSize = size }
+        } else {
+            model.expandedContentSize = size
+        }
     }
 }
 

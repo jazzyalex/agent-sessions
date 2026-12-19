@@ -53,6 +53,7 @@ final class TranscriptToolCellsTests: XCTestCase {
         }
 
         /// Role filters handed to every `apply`.
+        var isPartiallyHydrated = false
         var showsContext = false
         var images: [Int: [InlineSessionImage]] = [:]
         var activeRoleFilters = Set(TranscriptRoleFilter.allCases)
@@ -75,7 +76,7 @@ final class TranscriptToolCellsTests: XCTestCase {
             controller.apply(allBlocks: blocks, invocationIndex: index, failedInvocationIDs: failed,
                              toolJumpIDs: jumps.tools, errorJumpIDs: jumps.errors,
                              totalBlockCount: blocks.count, fontSize: 13, source: source, sessionID: sessionID,
-                             imagesByBlockIndex: images, inlineImagesEnabled: !images.isEmpty,
+                             isPartiallyHydrated: isPartiallyHydrated, imagesByBlockIndex: images, inlineImagesEnabled: !images.isEmpty,
                              activeRoleFilters: activeRoleFilters, rowSummaries: rowSummaries, showsContext: showsContext,
                              turnIndex: TranscriptTurns.index(blocks: blocks, source: source))
             layout()
@@ -722,9 +723,12 @@ final class TranscriptToolCellsTests: XCTestCase {
         XCTAssertTrue(h.controller.openGroups.contains(1))
     }
 
-    /// A short window over a long stream so the table can scroll; filler messages keep the end reachable.
+    /// Simulate a reader who has scrolled back to the earlier rows under test.
+    /// Filler messages let those rows be placed at the top of the viewport.
     private func jumpHarness(_ blocks: [Block]) -> Harness {
-        Harness(blocks + (0..<40).map { assistant("filler \($0)") }, size: NSSize(width: 640, height: 160))
+        let h = Harness(blocks + (0..<40).map { assistant("filler \($0)") }, size: NSSize(width: 640, height: 160))
+        h.controller.widen(toIncludeBlock: 0)
+        return h
     }
 
     /// Puts row `index` at the top of the viewport.
@@ -1276,13 +1280,143 @@ final class TranscriptToolCellsTests: XCTestCase {
         XCTAssertEqual(after.cardBackground.fillAlpha, tint * 1.5, accuracy: 0.0001, "tint x1.5")
     }
 
+    func testRichWindowFitsViewportAndLoadsOlderRowsOnDemand() {
+        let hidden = originBlock(.context(kinds: ["environment"]), body: "Hidden context")
+        let blocks = (0..<120).flatMap { [assistant("Reply \($0)"), hidden] }
+        let h = Harness(blocks)
+        let compact = Harness(blocks, size: NSSize(width: 640, height: 460))
+        let visibleIDs = Array(stride(from: 0, to: blocks.count, by: 2))
+
+        let initialRows = h.rowIDs
+        let heights = initialRows.indices.map { h.controller.tableView(h.table, heightOfRow: $0) }
+        let targetHeight = h.scroll.contentView.bounds.height * 1.2
+        XCTAssertEqual(initialRows, Array(visibleIDs.suffix(initialRows.count)))
+        XCTAssertLessThan(compact.rowIDs.count, initialRows.count)
+        XCTAssertLessThan(initialRows.count, visibleIDs.count)
+        XCTAssertGreaterThanOrEqual(heights.reduce(0, +), targetHeight)
+        XCTAssertLessThan(heights.dropFirst().reduce(0, +), targetHeight)
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(h.rowIDs, initialRows, "opening at the bottom must not trigger scrollback")
+
+        compact.scroll.contentView.scroll(to: .zero)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertEqual(compact.rowIDs, visibleIDs, "scrolling to the top loads older rows")
+
+        h.controller.widen(toIncludeBlock: 0)
+        XCTAssertEqual(h.rowIDs, visibleIDs)
+    }
+
+    func testRichSelectAllCopiesFirstAndLastRowsOutsideInitialTail() {
+        let middle = (1...58).map { assistant("Reply \($0)") }
+        let h = Harness([user("first-copy-marker")] + middle + [assistant("last-copy-marker")],
+                        size: NSSize(width: 640, height: 380))
+        defer { h.window.close() }
+        XCTAssertFalse(h.rowIDs.contains(0), "the first row must be outside the initial viewport window")
+
+        let initialRange = h.controller.loadedBlockRange
+        h.controller.selectAll(nil)
+        let copy = h.controller.assembleSelectedText()
+        XCTAssertTrue(copy.contains("first-copy-marker"))
+        XCTAssertTrue(copy.contains("last-copy-marker"))
+        XCTAssertEqual(h.controller.loadedBlockRange, initialRange)
+    }
+
+    func testRichSelectAllWaitsForCompleteHydration() {
+        let h = Harness([assistant("provisional")], source: .codex)
+        defer { h.window.close() }
+        h.isPartiallyHydrated = true
+        h.reapply()
+        h.controller.selectAll(nil)
+        XCTAssertFalse(h.controller.isCrossBlockSelectionActive)
+        XCTAssertTrue(h.controller.assembleSelectedText().isEmpty)
+
+        h.isPartiallyHydrated = false
+        h.replace([user("full-first-prompt"), assistant("provisional")])
+        h.controller.selectAll(nil)
+        XCTAssertTrue(h.controller.assembleSelectedText().contains("full-first-prompt"))
+    }
+
+    func testFirstPromptJumpWidensViewportWindow() {
+        let h = Harness([user("first-prompt-marker")] + (1...59).map { assistant("Reply \($0)") },
+                        size: NSSize(width: 640, height: 380))
+        defer { h.window.close() }
+        XCTAssertFalse(h.rowIDs.contains(0))
+        let lowerBound = h.controller.loadedBlockRange?.lowerBound ?? 0
+        XCTAssertFalse(BlockTableController.viewportProximity(contentHeight: 600, viewportHeight: 380,
+                                                              offset: 0, loadedLowerBound: lowerBound).nearTop)
+        h.controller.handleFirstPromptJumpIntent(token: 1,
+                                                userBlockIndices: h.controller.firstPromptBlockIndices,
+                                                preambleUserBlockIndexes: [],
+                                                isSnapshotComputing: false)
+        XCTAssertTrue(h.rowIDs.contains(0))
+        XCTAssertTrue(h.controller.isFlashing(rowID: 0))
+    }
+
+    func testRichFirstPromptJumpWaitsForCompleteHydration() {
+        let h = Harness([user("provisional-tail-prompt"), assistant()], source: .codex)
+        defer { h.window.close() }
+        h.isPartiallyHydrated = true
+        h.reapply()
+        h.controller.handleFirstPromptJumpIntent(token: 1,
+                                                userBlockIndices: h.controller.firstPromptBlockIndices,
+                                                preambleUserBlockIndexes: [],
+                                                isSnapshotComputing: false)
+        XCTAssertFalse(h.controller.isFlashing(rowID: 0))
+
+        h.isPartiallyHydrated = false
+        h.replace([user("full-first-prompt"), assistant(), user("provisional-tail-prompt"), assistant()])
+        h.controller.handleFirstPromptJumpIntent(token: 1,
+                                                userBlockIndices: h.controller.firstPromptBlockIndices,
+                                                preambleUserBlockIndexes: [],
+                                                isSnapshotComputing: false)
+        XCTAssertTrue(h.controller.isFlashing(rowID: 0))
+        XCTAssertFalse(h.controller.isFlashing(rowID: 2))
+    }
+
+    func testUserFilterRecoversMatchOutsideInitialViewportWindow() {
+        let h = Harness([user("earlier-user-match")] + (1...59).map { assistant("Reply \($0)") },
+                        size: NSSize(width: 640, height: 380))
+        defer { h.window.close() }
+        XCTAssertFalse(h.rowIDs.contains(0))
+
+        h.activeRoleFilters = [.user]
+        h.reapply()
+        XCTAssertEqual(h.rowIDs, [0])
+    }
+
+    func testErrorsFilterFindsStandaloneErrorBeforeHiddenInvocation() {
+        let earlier = F.block(.error, text: "standalone error", isError: true)
+        let paired = F.block(.error, id: "t1", text: "Error: tool denied", isError: true,
+                             disposition: .runtimeError)
+        let h = Harness([earlier, bash("t1", "cat"), paired] + (3...59).map { assistant("Reply \($0)") },
+                        size: NSSize(width: 640, height: 380))
+        defer { h.window.close() }
+        XCTAssertFalse(h.rowIDs.contains(0))
+
+        h.activeRoleFilters = [.errors]
+        h.reapply()
+        XCTAssertEqual(h.rowIDs, [0])
+    }
+
+    func testSparseRichTailUsesStandardWindow() {
+        let hidden = originBlock(.context(kinds: ["environment"]), body: "Hidden context")
+        let blocks = [user("Earlier visible prompt")] +
+            Array(repeating: hidden, count: FeatureFlags.transcriptWindowBlockTarget - 1)
+        let h = Harness(blocks)
+
+        XCTAssertEqual(h.controller.loadedBlockRange, 0...(blocks.count - 1))
+        XCTAssertEqual(h.rowIDs, [0])
+    }
+
     func testRekeyedGroupKeepsOpenStateWhenWindowWidens() throws {
         // 0 user · 1 c1 · 2 o1 · 3 c2 · 4 o2 · 5 c3 · 6 o3 · 7 assistant, then filler. The tail
         // window starts at block 4, so the group is keyed by invocation 3 until the window widens.
         var blocks = [user(), bash("t1", "make"), output("t1"), bash("t2", "make test"), output("t2"),
                       bash("t3", "make lint"), output("t3"), assistant()]
         let total = FeatureFlags.transcriptWindowBlockTarget + 4
-        while blocks.count < total { blocks.append(blocks.count.isMultiple(of: 2) ? user("u") : assistant("a")) }
+        let hidden = originBlock(.context(kinds: ["environment"]), body: "Hidden context")
+        blocks.append(contentsOf: repeatElement(hidden, count: total - blocks.count))
         let h = Harness(blocks)
         XCTAssertEqual(Array(h.rowIDs.prefix(4)), [hid(3), 3, 5, 7], "a fresh group opens")
 
@@ -1292,6 +1426,31 @@ final class TranscriptToolCellsTests: XCTestCase {
 
         h.controller.widen(toIncludeBlock: 0)
         XCTAssertEqual(Array(h.rowIDs.prefix(6)), [0, hid(1), 1, 3, 5, 7], "the re-keyed group stays open")
+    }
+
+    func testRichSelectAllCarriesOpenStateOfGroupClippedByWindow() {
+        var blocks = [user(), bash("t1", "make"), output("t1"), bash("t2", "make test"), output("t2"),
+                      bash("t3", "make lint"), output("t3"), assistant()]
+        let total = FeatureFlags.transcriptWindowBlockTarget + 4
+        let hidden = originBlock(.context(kinds: ["environment"]), body: "Hidden context")
+        blocks.append(contentsOf: repeatElement(hidden, count: total - blocks.count))
+        let h = Harness(blocks)
+        defer { h.window.close() }
+        let initialRange = h.controller.loadedBlockRange
+        XCTAssertEqual(Array(h.rowIDs.prefix(4)), [hid(3), 3, 5, 7])
+
+        h.controller.selectAll(nil)
+        let expandedCopy = h.controller.assembleSelectedText()
+        XCTAssertTrue(expandedCopy.contains("Ran make test"))
+        XCTAssertTrue(expandedCopy.contains("Ran make lint"))
+        XCTAssertEqual(h.controller.loadedBlockRange, initialRange)
+
+        h.closeGroup(3)
+        h.controller.selectAll(nil)
+        let collapsedCopy = h.controller.assembleSelectedText()
+        XCTAssertTrue(collapsedCopy.contains("3 tool calls"))
+        XCTAssertFalse(collapsedCopy.contains("Ran make test"))
+        XCTAssertEqual(h.controller.loadedBlockRange, initialRange)
     }
 
     // MARK: - Selection and copy (Task 14)

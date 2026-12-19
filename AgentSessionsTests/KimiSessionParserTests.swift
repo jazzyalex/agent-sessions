@@ -444,7 +444,7 @@ final class KimiSessionParserTests: XCTestCase {
         let wire = try stagedFixture()
         let text = try String(contentsOf: wire, encoding: .utf8)
         let session = try XCTUnwrap(KimiSessionParser.parseFileFull(at: wire))
-        for type in ["environment.set_binding", "tool_select.initialized"] {
+        for type in ["environment.set_binding", "tool_select.initialized", "tools.settled"] {
             let marker = "\"type\":\"\(type)\""
             let expected = text.split(separator: "\n").filter { $0.contains(marker) }.count
             XCTAssertGreaterThan(expected, 0, "fixture must keep a \(type) record")

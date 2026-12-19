@@ -4934,6 +4934,25 @@ final class SessionParserTests: XCTestCase {
         XCTAssertNotEqual(withWAL, UnifiedSessionIndexer.openCodeDirectorySnapshot(customRoot: root.path))
     }
 
+    func testOpenCodeMonitorDetectsDatabaseReplacementWithUnchangedModificationDate() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let db = root.appendingPathComponent("opencode.db")
+        try createOpenCodeSQLiteFixture(at: db)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: db.path)
+        let original = try XCTUnwrap(UnifiedSessionIndexer.openCodeDatabaseSnapshot(customRoot: root.path))
+        let retained = root.appendingPathComponent("prior.db")
+        try fm.moveItem(at: db, to: retained)
+        try fm.copyItem(at: retained, to: db)
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: db.path)
+        let replacement = try XCTUnwrap(UnifiedSessionIndexer.openCodeDatabaseSnapshot(customRoot: root.path))
+        XCTAssertEqual(replacement.newestModifiedAt, original.newestModifiedAt)
+        XCTAssertNotEqual(replacement, original)
+    }
+
     func testOpenCodeDatabaseSnapshotAvoidsLegacyDirectoryFallback() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

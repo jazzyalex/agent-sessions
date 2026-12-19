@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 import SQLite3
 @testable import AgentSessions
 
@@ -85,6 +86,152 @@ final class OpenCodeV2StoreTests: XCTestCase {
 
     // MARK: - Transcript
 
+    func testStoredMessageCountsSurviveTranscriptLoading() throws {
+        try createV1Tables()
+        try createV2Tables()
+        try insertV1OnlySession()
+        try insertNativeV2Session()
+        try exec("""
+        INSERT INTO part VALUES ('prt_extra', 'msg_v1_only', 'ses_v1_only', 501, 501,
+            '{"type":"text","text":"second part of the same message"}');
+        """)
+
+        let listed = OpenCodeSqliteReader.listSessions(customRoot: dbURL.path)
+        for (id, expectedCount) in [("ses_v1_only", 1), ("ses_native", 4)] {
+            let lightweight = try XCTUnwrap(listed.first { $0.id == id })
+            let loaded = try XCTUnwrap(OpenCodeSqliteReader.loadFullSession(customRoot: dbURL.path, sessionID: id))
+
+            XCTAssertGreaterThan(loaded.nonMetaCount, expectedCount, "the fixture must expand messages into more events")
+            XCTAssertEqual(lightweight.messageCount, expectedCount)
+            XCTAssertEqual(loaded.messageCount, expectedCount)
+            XCTAssertEqual(SearchCoordinator.searchRow(loaded).messageCount, expectedCount)
+            let revision = SearchIngestService.contentRevision(for: lightweight)
+            XCTAssertEqual(SearchIngestService.contentRevision(for: loaded), revision)
+            XCTAssertTrue(SearchIngestService.contentRevision(revision, matches: loaded))
+            XCTAssertFalse(SearchIngestService.contentRevision(
+                .init(updatedMillis: revision.updatedMillis, extent: revision.extent + 1), matches: loaded
+            ))
+            XCTAssertEqual(UnifiedSessionIndexer.SessionListFingerprint(sessions: [lightweight]),
+                           UnifiedSessionIndexer.SessionListFingerprint(sessions: [loaded]))
+        }
+    }
+
+    @MainActor
+    func testPinnedHydratedOpenCodeSessionKeepsStoredCountWhenUpstreamIsMissing() async throws {
+        try createV1Tables()
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        try exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;", using: writer)
+        let checkpointedDB = try Data(contentsOf: dbURL)
+        try createV2Tables(using: writer)
+        try insertNativeV2Session(using: writer)
+        let loaded = try XCTUnwrap(OpenCodeSqliteReader.loadFullSession(customRoot: dbURL.path, sessionID: "ses_native"))
+        XCTAssertGreaterThan(loaded.eventCount, loaded.messageCount)
+
+        let previousProvider = SessionArchiveManagerTestHooks.applicationSupportDirectoryProvider
+        let support = directory.appendingPathComponent("AppSupport", isDirectory: true)
+        SessionArchiveManagerTestHooks.applicationSupportDirectoryProvider = { support }
+        let defaultsKey = StarredSessionsStore.defaultsKey
+        let priorStars = UserDefaults.standard.object(forKey: defaultsKey)
+        let rootKey = PreferencesKey.Paths.opencodeSessionsRootOverride
+        let priorRoot = UserDefaults.standard.object(forKey: rootKey)
+        UserDefaults.standard.set(dbURL.path, forKey: rootKey)
+        defer {
+            UserDefaults.standard.set(priorRoot, forKey: rootKey)
+            SessionArchiveManagerTestHooks.applicationSupportDirectoryProvider = previousProvider
+            UserDefaults.standard.set(priorStars, forKey: defaultsKey)
+        }
+
+        var stars = StarredSessionsStore()
+        stars.setStarred(true, id: loaded.id, source: .opencode)
+        let manager = SessionArchiveManager.shared
+        manager.pinSessionForTesting(loaded)
+        let pinned = try XCTUnwrap(manager.archiveInfoForTesting(source: .opencode, id: loaded.id))
+        XCTAssertNil(pinned.lastError)
+        XCTAssertEqual(pinned.estimatedStoredMessageCount, 4)
+
+        try exec("""
+        INSERT INTO session_message VALUES
+            ('msg_later', 'ses_native', 'user', 6, 10000, 10000, '{"text":"after pin"}');
+        UPDATE session_v2 SET time_updated = 10000 WHERE id = 'ses_native';
+        """, using: writer)
+        XCTAssertEqual(try Data(contentsOf: dbURL), checkpointedDB, "the V2 session and its updates are still in the WAL")
+        manager.syncSessionForTesting(loaded)
+        let synced = try XCTUnwrap(manager.archiveInfoForTesting(source: .opencode, id: loaded.id))
+        let archiveLog = support.appendingPathComponent("AgentSessions/Archives/archive.log")
+        XCTAssertNil(synced.lastError, (try? String(contentsOf: archiveLog, encoding: .utf8)) ?? "")
+        XCTAssertEqual(synced.estimatedStoredMessageCount, 5)
+        XCTAssertEqual(synced.endTime, Date(timeIntervalSince1970: 10))
+
+        try exec("DELETE FROM session_v2 WHERE id = 'ses_native';", using: writer)
+        manager.syncSessionForTesting(loaded)
+        XCTAssertEqual(manager.archiveInfoForTesting(source: .opencode, id: loaded.id)?.upstreamMissing, true)
+        XCTAssertEqual(sqlite3_close(writer), SQLITE_OK)
+        writer = nil
+        try FileManager.default.moveItem(at: dbURL, to: directory.appendingPathComponent("saved-upstream.db"))
+        manager.syncSessionForTesting(loaded)
+        let fallback = try XCTUnwrap(manager.mergePinnedArchiveFallbacks(into: [], source: .opencode)
+            .first(where: { $0.id == loaded.id }))
+        XCTAssertTrue(fallback.events.isEmpty)
+        XCTAssertEqual(fallback.eventCount, loaded.eventCount)
+        XCTAssertEqual(fallback.messageCount, 5)
+
+        let indexer = OpenCodeSessionIndexer()
+        indexer.refresh()
+        for _ in 0..<200 where indexer.isIndexing {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(indexer.allSessions.first(where: { $0.id == loaded.id })?.filePath, fallback.filePath)
+        indexer.reloadSession(id: loaded.id, force: true)
+        for _ in 0..<200 where indexer.allSessions.first?.events.isEmpty != false {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let reloaded = try XCTUnwrap(indexer.allSessions.first(where: { $0.id == loaded.id }))
+        XCTAssertFalse(reloaded.events.isEmpty)
+        XCTAssertEqual(reloaded.messageCount, 5)
+
+        let archiveDB = URL(fileURLWithPath: fallback.filePath)
+        XCTAssertNoThrow(try SearchSQLiteReader(session: fallback))
+        let movedDB = directory.appendingPathComponent("original-archive.db")
+        try FileManager.default.moveItem(at: archiveDB, to: movedDB)
+        try FileManager.default.createSymbolicLink(at: archiveDB, withDestinationURL: movedDB)
+        XCTAssertNil(OpenCodeSqliteReader.loadFullSession(customRoot: archiveDB.path, sessionID: fallback.id))
+        XCTAssertThrowsError(try SearchSQLiteReader(session: fallback))
+        try FileManager.default.moveItem(at: archiveDB, to: directory.appendingPathComponent("archive-link"))
+        try FileManager.default.moveItem(at: movedDB, to: archiveDB)
+
+        // Simulate a legacy archive with a matching manifest but with its selected
+        // session still in the lost upstream WAL at the time the copy was made.
+        try checkpointedDB.write(to: archiveDB, options: .atomic)
+        let legacyManifest = SessionArchiveManifest(entries: [
+            .init(relativePath: "opencode.db", sizeBytes: Int64(checkpointedDB.count),
+                  mtimeSeconds: 0, sha256: SHA256.hash(data: checkpointedDB).map { String(format: "%02x", $0) }.joined())
+        ])
+        let manifestURL = archiveDB.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("manifest.json")
+        try JSONEncoder().encode(legacyManifest).write(to: manifestURL, options: .atomic)
+        XCTAssertTrue(manager.mergePinnedArchiveFallbacks(into: [], source: .opencode).isEmpty)
+
+        let pinsKey = PreferencesKey.Archives.starPinsSessions
+        let priorPins = UserDefaults.standard.object(forKey: pinsKey)
+        defer { UserDefaults.standard.set(priorPins, forKey: pinsKey) }
+        UserDefaults.standard.set(false, forKey: pinsKey)
+        manager.syncPinnedSessionsNow()
+        for _ in 0..<200 where manager.info(source: .opencode, id: loaded.id)?.status != .error {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(manager.info(source: .opencode, id: loaded.id)?.status, .error)
+        XCTAssertNotNil(manager.info(source: .opencode, id: loaded.id)?.lastError)
+        XCTAssertEqual(manager.archiveInfoForTesting(source: .opencode, id: loaded.id)?.status, .final)
+
+        manager.syncSessionForTesting(loaded)
+        let legacy = try XCTUnwrap(manager.archiveInfoForTesting(source: .opencode, id: loaded.id))
+        XCTAssertEqual(legacy.status, .error)
+        XCTAssertNotNil(legacy.lastError)
+        XCTAssertEqual(try Data(contentsOf: archiveDB), checkpointedDB)
+    }
+
     func testFullSessionBuildsTranscriptFromSessionMessageRows() throws {
         try createV2Tables()
         try insertNativeV2Session()
@@ -128,7 +275,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         try exec("""
         UPDATE session_v2 SET version = '2.4.1' WHERE id = 'ses_native';
         INSERT INTO session_message VALUES ('msg_external', 'ses_native', 'assistant', 6, 9070, 9080,
-            '{"content":[{"type":"text","text":"shadowinline"}],"tokens":{"input":5,"output":1}}');
+            '{"content":[{"type":"text","text":"appendedinline"}],"tokens":{"input":5,"output":1}}');
         INSERT INTO session_part VALUES
             ('msg_external', 'ses_native', 3, 'text', NULL, 9074, 9074, '{"type":"text","text":"externalclosing"}'),
             ('msg_external', 'ses_native', 0, 'text', NULL, 9071, 9071, '{"type":"text","text":"externalopening"}'),
@@ -141,10 +288,13 @@ final class OpenCodeV2StoreTests: XCTestCase {
 
         let full = try XCTUnwrap(OpenCodeSqliteReader.loadFullSession(customRoot: dbURL.path, sessionID: "ses_native"))
         XCTAssertEqual(full.events.filter { $0.kind == .assistant }.compactMap(\.text),
-                       ["Big Pickle is still listed.", "externalopening", "externalclosing"])
+                       ["Big Pickle is still listed.", "externalopening", "externalclosing", "appendedinline"])
         let opening = try XCTUnwrap(full.events.firstIndex { $0.text == "externalopening" })
         let tool = try XCTUnwrap(full.events.firstIndex { $0.toolOutput == "externaltoolresult" })
         let closing = try XCTUnwrap(full.events.firstIndex { $0.text == "externalclosing" })
+        let inline = try XCTUnwrap(full.events.firstIndex { $0.text == "appendedinline" })
+        XCTAssertLessThan(closing, inline)
+        XCTAssertNotEqual(full.events[opening].id, full.events[inline].id)
         XCTAssertLessThan(opening, tool)
         XCTAssertLessThan(tool, closing)
         XCTAssertTrue(full.events[tool..<closing].contains { $0.text == "[OpenCode reasoning part]" })
@@ -153,14 +303,15 @@ final class OpenCodeV2StoreTests: XCTestCase {
         let tokenizer = try SearchTokenizer()
         let cases: [(String, SearchQuery.Truth)] = [
             ("externalopening", .yes), ("externaltoolresult", .yes),
-            ("shadowinline", .no), ("foreigndata", .no), ("privatereasoningdetails", .no),
+            ("appendedinline", .yes), ("foreigndata", .no), ("privatereasoningdetails", .no),
         ]
         for (text, expected) in cases {
             let result = await SearchSourceScanner.scan(session: session, query: try SearchQuery(text, tokenizer: tokenizer))
             XCTAssertEqual(result.truth, expected, text)
             XCTAssertTrue(result.summary.complete, text)
         }
-        if let path = ProcessInfo.processInfo.environment["AS_OPENCODE_241_REPLAY_DB"] {
+        let environment = ProcessInfo.processInfo.environment
+        if let path = environment["AS_OPENCODE_V2_REPLAY_DB"] ?? environment["AS_OPENCODE_241_REPLAY_DB"] {
             try await verifyNativeExternalReply(at: path, tokenizer: tokenizer)
         }
     }
@@ -177,7 +328,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
             SELECT p.session_id, json_extract(p.data, '$.text')
             FROM session_part p JOIN session_v2 s ON s.id = p.session_id
             JOIN session_message m ON m.id = p.message_id AND m.session_id = p.session_id
-            WHERE s.version = '2.4.1' AND s.time_archived IS NULL AND p.type = 'text'
+            WHERE s.time_archived IS NULL AND p.type = 'text'
               AND m.type = 'assistant' AND json_array_length(m.data, '$.content') = 0
               AND length(trim(json_extract(p.data, '$.text'))) > 10
             ORDER BY s.time_updated DESC, m.seq, p.ordinal LIMIT 1;
@@ -185,7 +336,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
               sqlite3_step(statement) == SQLITE_ROW,
               let sessionID = sqlite3_column_text(statement, 0), let reply = sqlite3_column_text(statement, 1) else {
-            return XCTFail("No native OpenCode 2.4.1 external assistant reply found")
+            return XCTFail("No native OpenCode v2 external assistant reply found")
         }
         let id = String(cString: sessionID)
         let expected = String(cString: reply).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -205,7 +356,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         }
         XCTAssertTrue(foundExternalText, "Native assistant reply was missing from search source segments")
         XCTAssertTrue(source.complete, "Native search source scan was incomplete")
-        print("OpenCode 2.4.1 native transcript and search replay verified")
+        print("OpenCode v2 native transcript and search replay verified")
     }
 
     func testMalformedExternalPartDoesNotCertifyAnEmptySearch() async throws {
@@ -318,6 +469,179 @@ final class OpenCodeV2StoreTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(withMissingCost).usageEvents.map(\.recordedCostUSD), [0.125, nil])
     }
 
+    func testZeroTokenRecordedCostSurvivesColdAndIndexedEconomicsReads() async throws {
+        try createV2Tables()
+        try insertNativeV2Session()
+        try exec("""
+        UPDATE session_message
+        SET data = json_set(json_remove(data, '$.cost'), '$.tokens',
+            json('{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}'))
+        WHERE id IN ('msg_native_a1', 'msg_native_a2');
+        UPDATE session_message SET data = json_set(data, '$.cost', 0) WHERE id = 'msg_native_a1';
+        """)
+        let engine = SessionTelemetryEngine(priceTable: RunwayPriceTable(loadBundled: true, readCache: false))
+        let result = await engine.economicsIndexEvidence(for: selected("ses_native"))
+        let evidence = try XCTUnwrap(result)
+        let telemetry = evidence.telemetry
+        XCTAssertEqual(telemetry.usageEvents.map(\.topLineTokens), [0, 0])
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0)
+        XCTAssertNil(telemetry.costEstimate?.apiEquivalentUSD)
+
+        let first = try XCTUnwrap(telemetry.usageEvents.first)
+        let date = try XCTUnwrap(first.completedAt ?? first.observedAt)
+        let period = EconomicsPeriod(start: date.addingTimeInterval(-1), end: date.addingTimeInterval(1))
+        let cold = EconomicsEventSelection.select(from: telemetry, period: period)
+        XCTAssertEqual(cold.eventsInPeriod.map(\.recordedCostUSD), [0])
+
+        let made = try makeTestIndexDB()
+        defer { made.cleanup() }
+        let key = EconomicsTelemetryIndexKey(source: .opencode, sessionID: "ses_native")
+        try await made.db.upsertEconomicsTelemetry(EconomicsTelemetryIndexEntry(
+            source: key.source, sessionID: key.sessionID, revisionKey: evidence.revisionKey,
+            parserVersion: SessionTelemetry.parserVersion, durableAccountHash: nil,
+            referenceDate: Date(timeIntervalSince1970: 100), telemetry: telemetry))
+        let matching = try await made.db.economicsTelemetryLookups(keys: [key], periodStart: period.start, periodEnd: period.end)
+        let stored = try XCTUnwrap(matching.first?.telemetry)
+        XCTAssertEqual(EconomicsEventSelection.select(from: stored, period: period).eventsInPeriod, cold.eventsInPeriod)
+        let outside = try await made.db.economicsTelemetryLookups(
+            keys: [key], periodStart: date.addingTimeInterval(2), periodEnd: date.addingTimeInterval(120))
+        XCTAssertNil(outside.first?.telemetry)
+    }
+
+    func testLegacyTotalOnlyRowRetainsCostWithoutInventingTokenComponents() async throws {
+        try createV1Tables()
+        try exec("""
+        DROP TABLE part;
+        INSERT INTO session VALUES ('ses_legacy', 'proj', NULL, 's', '/tmp', 'Legacy', '1.0',
+            1000, 3000, NULL, NULL);
+        INSERT INTO message VALUES ('legacy_total', 'ses_legacy', 2000, 2000,
+            '{"role":"assistant","tokens":{"total":41},"cost":0.004}');
+        """)
+        let engine = SessionTelemetryEngine(priceTable: RunwayPriceTable(loadBundled: true, readCache: false))
+        let result = await engine.telemetry(for: selected("ses_legacy"))
+        let telemetry = try XCTUnwrap(result)
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0.004)
+        XCTAssertEqual(telemetry.usageSummary?.recordedTotalTokens, 41)
+        XCTAssertEqual(telemetry.usageSummary?.hasComponentBreakdown, false)
+        XCTAssertNil(telemetry.sessionOwnedTopLineTokens)
+        XCTAssertNil(telemetry.costEstimate?.apiEquivalentUSD)
+        XCTAssertEqual(telemetry.usageEvents.first?.hasTokenComponents, false)
+    }
+
+    func testLegacyCostOnlyRequestKeepsOtherRequestsPricable() async throws {
+        try createV1Tables()
+        try exec("""
+        DROP TABLE part;
+        INSERT INTO session VALUES ('ses_mixed', 'proj', NULL, 's', '/tmp', 'Mixed', '1.0', 1000, 3000, NULL, NULL);
+        INSERT INTO message VALUES ('with_token_components', 'ses_mixed', 2000, 2000,
+            '{"role":"assistant","modelID":"deepseek-v4.1-flash-free","tokens":{"input":100,"output":10}}');
+        INSERT INTO message VALUES ('with_cost_only', 'ses_mixed', 2500, 2500,
+            '{"role":"assistant","cost":0.004}');
+        """)
+        let telemetry = try await telemetry(for: "ses_mixed")
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0.004)
+        XCTAssertEqual(telemetry.usageSummary?.hasComponentBreakdown, true)
+        XCTAssertEqual(telemetry.sessionOwnedTopLineTokens, 110)
+        XCTAssertNotNil(telemetry.costEstimate?.apiEquivalentUSD)
+    }
+
+    func testSessionListReusesSharedCostLookupAndInvalidatesWALAndPriceChanges() async throws {
+        actor Reads {
+            var count = 0
+            func increment() { count += 1 }
+        }
+        try createV2Tables()
+        try insertNativeV2Session()
+        var writer: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &writer), SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        try exec("""
+        PRAGMA journal_mode=WAL;
+        PRAGMA wal_autocheckpoint=0;
+        WITH RECURSIVE seq(n) AS (SELECT 100 UNION ALL SELECT n+1 FROM seq WHERE n<2099)
+        INSERT INTO session_message
+        SELECT 'large_' || n, 'ses_native', 'assistant', n, 9030, 9030,
+               json_remove(data, '$.cost')
+        FROM seq, session_message WHERE id='msg_native_a2';
+        """, using: writer)
+        let prices = RunwayPriceTable(loadBundled: true, readCache: false)
+        let engine = SessionTelemetryEngine(priceTable: prices)
+        let reads = Reads()
+        let loader = SessionListCostLoader { session, snapshot in
+            await reads.increment()
+            return await engine.economicsIndexEvidence(for: session, priceSnapshot: snapshot)?.telemetry
+        }
+        let session = selected("ses_native")
+        let original = prices.snapshot()
+        async let first = loader.costs(for: session, prices: original)
+        async let second = loader.costs(for: session, prices: original)
+        let sameRow = await (first, second)
+        XCTAssertEqual(sameRow.0, sameRow.1)
+        XCTAssertEqual(sameRow.0?.recorded, 0)
+        for _ in 0..<8 {
+            let end = await loader.costs(for: session, prices: original)
+            XCTAssertEqual(end, sameRow.0)
+        }
+        let initialCount = await reads.count
+        XCTAssertEqual(initialCount, 1)
+
+        try exec("UPDATE session_message SET data = json_set(data, '$.cost', 0.004) WHERE id = 'msg_native_a1';",
+                 using: writer)
+        let updated = await loader.costs(for: session, prices: original)
+        XCTAssertEqual(updated?.recorded, 0.004)
+        let changed = RunwayPriceSnapshot(models: [:], updatedDate: original.updatedDate, revision: -1,
+                                          manifestFingerprint: "replacement-prices")
+        let repriced = await loader.costs(for: session, prices: changed)
+        XCTAssertEqual(repriced?.recorded, 0.004)
+        XCTAssertNil(repriced?.apiEquivalent)
+        let finalCount = await reads.count
+        XCTAssertEqual(finalCount, 3)
+    }
+
+    func testForkRecordedCostRequiresCreationAndRevisionTracksTypeAndCreation() async throws {
+        try createV2Tables()
+        try insertNativeV2Session()
+        try exec("""
+        UPDATE session_v2 SET parent_id='parent' WHERE id='ses_native';
+        UPDATE session_message SET time_created=0, data=json_set(data, '$.cost', 0.004) WHERE id='msg_native_a1';
+        """)
+        let session = selected("ses_native")
+        let engine = SessionTelemetryEngine(priceTable: RunwayPriceTable(loadBundled: true, readCache: false))
+        let missingCreation = OpenCodeSqliteReader.telemetryRevision(for: session)
+        let unknown = await engine.telemetry(for: session)
+        XCTAssertNil(unknown?.sessionRecordedCostUSD)
+        XCTAssertNotNil(unknown?.usageSummary?.unavailableReason)
+
+        try exec("UPDATE session_message SET time_created=9002 WHERE id='msg_native_a1';")
+        let ownedCreation = OpenCodeSqliteReader.telemetryRevision(for: session)
+        XCTAssertNotEqual(missingCreation, ownedCreation)
+        let corrected = await engine.telemetry(for: session)
+        XCTAssertEqual(corrected?.sessionRecordedCostUSD, 0.004)
+
+        try exec("UPDATE session_message SET type='system' WHERE id='msg_native_a1';")
+        XCTAssertNotEqual(ownedCreation, OpenCodeSqliteReader.telemetryRevision(for: session))
+        let changedType = await engine.telemetry(for: session)
+        XCTAssertEqual(changedType?.sessionRecordedCostUSD, 0)
+    }
+
+    func testCostOnlyCompactionPreservesRecordedSpendAndOtherTokenEvidence() async throws {
+        try createV2Tables()
+        try insertNativeV2Session()
+        try exec("""
+        INSERT INTO session_message VALUES ('cost_only_compaction', 'ses_native', 'compaction', 10, 9070, 9200,
+            '{"time":{"created":9070},"status":"completed","reason":"auto","summary":"s","cost":0.004}');
+        """)
+        let telemetry = try await telemetry(for: "ses_native")
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0.004)
+        XCTAssertEqual(telemetry.usageSummary?.topLineTokens, 171)
+        let completion = Date(timeIntervalSince1970: 9.2)
+        let period = EconomicsPeriod(start: Date(timeIntervalSince1970: 9.15), end: Date(timeIntervalSince1970: 10))
+        let cost = try XCTUnwrap(EconomicsEventSelection.select(from: telemetry, period: period).eventsInPeriod.first)
+        XCTAssertEqual(cost.recordedCostUSD, 0.004)
+        XCTAssertEqual(cost.hasTokenComponents, false)
+        XCTAssertEqual(cost.completedAt, completion)
+    }
+
     func testRevisionChangesWhenASessionMessageRowChanges() async throws {
         try createV2Tables()
         try insertNativeV2Session()
@@ -406,14 +730,16 @@ final class OpenCodeV2StoreTests: XCTestCase {
         try insertNativeV2Session()
         try exec("""
         INSERT INTO session_message VALUES ('msg_no_tokens', 'ses_native', 'assistant', 10, 9070, 9070,
-            '{"time":{"created":9070},"agent":"build","model":{"id":"m","providerID":"p"},"content":[{"type":"text","text":"x"}]}');
+            '{"time":{"created":9070},"agent":"build","model":{"id":"m","providerID":"p"},"cost":0.004,"content":[{"type":"text","text":"x"}]}');
         """)
 
         let telemetry = try await telemetry(for: "ses_native")
         XCTAssertNotNil(telemetry.usageSummary?.unavailableReason,
                         "a step without usage evidence must not leave the other steps' sum looking complete")
         XCTAssertEqual(telemetry.usageSummary?.topLineTokens, 0)
-        XCTAssertTrue(telemetry.usageEvents.isEmpty)
+        XCTAssertEqual(telemetry.sessionRecordedCostUSD, 0.004)
+        XCTAssertTrue(telemetry.usageEvents.allSatisfy { $0.hasTokenComponents == false })
+        XCTAssertNil(telemetry.costEstimate?.apiEquivalentUSD)
     }
 
     func testAssistantStepWithMalformedTokensMakesUsageUnavailable() async throws {
@@ -426,7 +752,9 @@ final class OpenCodeV2StoreTests: XCTestCase {
 
         let telemetry = try await telemetry(for: "ses_native")
         XCTAssertNotNil(telemetry.usageSummary?.unavailableReason)
-        XCTAssertTrue(telemetry.usageEvents.isEmpty)
+        XCTAssertEqual(telemetry.usageEvents.map(\.recordedCostUSD), [0, 0])
+        XCTAssertTrue(telemetry.usageEvents.allSatisfy { $0.topLineTokens == 0 && $0.hasTokenComponents == false })
+        XCTAssertNil(telemetry.costEstimate?.apiEquivalentUSD)
     }
 
     func testCompactionUsageCountsAndCompactionWithoutUsageDoesNot() async throws {
@@ -746,7 +1074,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         """)
     }
 
-    private func createV2Tables() throws {
+    private func createV2Tables(using writer: OpaquePointer? = nil) throws {
         try exec("""
         CREATE TABLE session_v2 (
             id TEXT PRIMARY KEY, project_id TEXT NOT NULL, workspace_id TEXT, parent_id TEXT,
@@ -761,7 +1089,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
             time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL
         );
         CREATE UNIQUE INDEX session_message_session_seq_idx ON session_message (session_id, seq);
-        """)
+        """, using: writer)
     }
 
     private func createExternalParts() throws {
@@ -801,12 +1129,12 @@ final class OpenCodeV2StoreTests: XCTestCase {
         """)
     }
 
-    private func insertNativeV2Session(title: String = "Native v2 session") throws {
+    private func insertNativeV2Session(title: String = "Native v2 session", using writer: OpaquePointer? = nil) throws {
         let model = #"{"id":"deepseek-v4.1-flash-free","providerID":"opencode","variant":"default"}"#
         try exec("""
         INSERT INTO session_v2 (id, project_id, slug, directory, title, version, model, time_created, time_updated)
         VALUES ('ses_native', 'proj', 'n', '/tmp/v2repo', \(sql(title)), '2.1.1', \(sql(model)), 9000, 9900);
-        """)
+        """, using: writer)
         let rows: [(String, String, Int, Int, String)] = [
             ("msg_native_sys", "system", 0, 9000,
              #"{"time":{"created":9000},"text":"The available tools have changed.","description":"tools changed"}"#),
@@ -824,7 +1152,7 @@ final class OpenCodeV2StoreTests: XCTestCase {
         for (id, type, seq, created, data) in rows {
             try exec("""
             INSERT INTO session_message VALUES (\(sql(id)), 'ses_native', \(sql(type)), \(seq), \(created), \(created), \(sql(data)));
-            """)
+            """, using: writer)
         }
     }
 
@@ -832,13 +1160,13 @@ final class OpenCodeV2StoreTests: XCTestCase {
         "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
     }
 
-    private func exec(_ statement: String) throws {
-        var db: OpaquePointer?
-        guard sqlite3_open(dbURL.path, &db) == SQLITE_OK else {
+    private func exec(_ statement: String, using writer: OpaquePointer? = nil) throws {
+        var db = writer
+        if writer == nil, sqlite3_open(dbURL.path, &db) != SQLITE_OK {
             sqlite3_close(db)
             throw NSError(domain: "OpenCodeV2Fixture", code: 1)
         }
-        defer { sqlite3_close(db) }
+        defer { if writer == nil { sqlite3_close(db) } }
         var error: UnsafeMutablePointer<Int8>?
         guard sqlite3_exec(db, statement, nil, nil, &error) == SQLITE_OK else {
             let message = error.map { String(cString: $0) } ?? "unknown SQLite error"

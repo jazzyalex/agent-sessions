@@ -30,7 +30,14 @@ extension SearchSourceScanner {
         switch session.source {
         case .cline: paths.append(ClineSessionDiscovery.messagesFile(forManifest: primary))
         case .kimi: optional("state.json")
-        case .grok: optional("summary.json"); optional("meta.json")
+        case .grok:
+            if GrokUnifiedStoreReader.matches(primary) {
+                paths.append(root.appendingPathComponent("meta.json"))
+                optional("session.sqlite-wal")
+            } else {
+                optional("summary.json")
+                optional("meta.json")
+            }
         case .copilot: optional("workspace.yaml")
         case .fx:
             for name in ["session.json", "checkpoint.json", "authority.json", "display.json", "recovery.json", "events.jsonl"] { optional(name) }

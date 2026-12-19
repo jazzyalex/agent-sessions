@@ -64,6 +64,7 @@ struct EconomicsObservation: Equatable, Sendable {
     let apiTimedSeconds: TimeInterval?
     let quotaTimedSeconds: TimeInterval?
     var recordedCostUSD: Double? = nil
+    var countsTowardsPricingCoverage = true
 }
 
 struct EconomicsPeriod: Equatable, Sendable {
@@ -103,7 +104,7 @@ enum EconomicsTiming {
     /// events after an idle gap remain untimed instead of inventing a duration.
     static func intervals(for events: [TelemetryUsageEvent]) -> [Int: Interval] {
         let ordered = events.enumerated().compactMap { index, event -> (Int, TelemetryUsageEvent, Date)? in
-            guard let end = event.completedAt ?? event.observedAt else { return nil }
+            guard event.topLineTokens > 0, let end = event.completedAt ?? event.observedAt else { return nil }
             return (index, event, end)
         }.sorted { $0.2 < $1.2 }
 
@@ -157,9 +158,7 @@ struct EconomicsEventSelection: Sendable {
         from telemetry: SessionTelemetry,
         period: EconomicsPeriod
     ) -> EconomicsEventSelection {
-        let allEvents = telemetry.usageEvents.filter {
-            $0.ownership == .session && $0.topLineTokens > 0
-        }
+        let allEvents = telemetry.usageEvents.filter(\.hasEconomicsEvidence)
         let eventsInPeriod = allEvents.filter {
             period.containsForTotals($0.completedAt ?? $0.observedAt)
         }
@@ -423,7 +422,7 @@ enum EconomicsSnapshotBuilder {
 
         mutating func add(_ observation: EconomicsObservation) {
             sessions.insert(observation.sessionID)
-            totalObservations += 1
+            if observation.countsTowardsPricingCoverage { totalObservations += 1 }
             if let api = observation.apiEquivalentUSD, api.isFinite, api >= 0 {
                 apiEquivalentUSD += api
                 pricedObservations += 1

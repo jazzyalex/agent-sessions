@@ -92,12 +92,28 @@ final class GrokSessionDiscovery: SessionDiscovery {
         return nil
     }
 
+    func unifiedSessionsRoot() -> URL {
+        let home: URL
+        if let root = customRoot ?? ProcessInfo.processInfo.environment["GROK_HOME"], !root.isEmpty {
+            let explicit = URL(fileURLWithPath: (root as NSString).expandingTildeInPath, isDirectory: true)
+            if explicit.lastPathComponent == "sessions", explicit.deletingLastPathComponent().lastPathComponent == "agent-host" {
+                return explicit
+            }
+            home = explicit.lastPathComponent == "sessions" ? explicit.deletingLastPathComponent() : explicit
+        } else {
+            home = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".grok", isDirectory: true)
+        }
+        return home.appendingPathComponent("agent-host/sessions", isDirectory: true)
+    }
+
     func discoverSessionFiles() -> [URL] {
+        let unified = unifiedStores()
+        let unifiedIDs = Set(unified.compactMap(Self.sessionID(forTranscript:)).map { $0.lowercased() })
         let root = sessionsRoot()
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: root.path, isDirectory: &isDir), isDir.boolValue else {
-            return []
+            return unified
         }
 
         // Two fixed levels (workdir bucket, then session id) rather than a deep
@@ -118,16 +134,35 @@ final class GrokSessionDiscovery: SessionDiscovery {
                 let transcript = session.appendingPathComponent("chat_history.jsonl", isDirectory: false)
                 guard fm.fileExists(atPath: transcript.path) else { continue }
                 guard fm.fileExists(atPath: Self.summaryFile(forTranscript: transcript).path) else { continue }
-                guard Self.sessionID(forTranscript: transcript) != nil else { continue }
+                guard let id = Self.sessionID(forTranscript: transcript), !unifiedIDs.contains(id.lowercased()) else { continue }
                 files.append(transcript)
             }
         }
 
-        return files.sorted {
+        return (unified + files).sorted {
             let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             if a != b { return a > b }
             return $0.path > $1.path
+        }
+    }
+
+    private func unifiedStores() -> [URL] {
+        let fm = FileManager.default
+        let root = unifiedSessionsRoot()
+        let candidates = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                                       options: [.skipsHiddenFiles])) ?? []
+        return candidates.compactMap { directory in
+            guard UUID(uuidString: directory.lastPathComponent) != nil,
+                  let attributes = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  attributes.isDirectory == true, attributes.isSymbolicLink != true else { return nil }
+            let db = directory.appendingPathComponent("session.sqlite")
+            guard GrokUnifiedStoreReader.matches(db),
+                  let sidecar = try? directory.appendingPathComponent("meta.json")
+                    .resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  sidecar.isRegularFile == true, sidecar.isSymbolicLink != true,
+                  GrokUnifiedStoreReader.parse(at: db, includeEvents: false) != nil else { return nil }
+            return db
         }
     }
 

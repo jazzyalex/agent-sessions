@@ -74,13 +74,10 @@ enum AppWindowRouter {
 
     @MainActor static func showAgentCockpitWindow() {
         NSApp.activate(ignoringOtherApps: true)
-        if let cockpit = existingWindow(identifier: cockpitWindowIdentifier) {
-            cockpit.makeKeyAndOrderFront(nil)
-            return
-        }
         if let openAgentCockpitWindow {
             openAgentCockpitWindow()
-            return
+        } else {
+            existingWindow(identifier: cockpitWindowIdentifier)?.makeKeyAndOrderFront(nil)
         }
     }
 

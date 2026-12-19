@@ -222,6 +222,7 @@ final class CodexUsageModel: ObservableObject {
     @Published var authStatus: UsageAuthStatus?
 
     private var service: CodexStatusService?
+    private var visibilityUpdateTask: Task<Void, Never>?
     private var weeklyCalibrationInput: (snapshot: CodexUsageSnapshot, observedAt: Date,
                                          accountHash: String, priceRevision: Int?)?
     /// Single long-lived Codex auth classifier. STATEFUL (debounces the
@@ -336,8 +337,7 @@ final class CodexUsageModel: ObservableObject {
         propagateVisibility()
     }
 
-    /// Called by the cockpit HUD window. When `pinned`, the cockpit is always on top
-    /// and should poll even when the app loses focus (treated like menu bar visibility).
+    /// When `pinned`, keep polling behind other apps at the menu bar cadence.
     func setCockpitVisible(_ visible: Bool, pinned: Bool) {
         cockpitVisible = visible
         cockpitPinned = visible && pinned
@@ -348,12 +348,17 @@ final class CodexUsageModel: ObservableObject {
         // Treat the in-app strip as non-visible while the app is inactive to avoid
         // background polling. Menu bar visibility should remain effective even when
         // the app is inactive so the user can still read live usage in the menu bar.
-        // A pinned cockpit window is treated like the menu bar (always-on polls).
+        // A cockpit surface asking for background polling uses the same cadence.
         let menuVisible = self.menuVisible || self.cockpitPinned
         let stripVisible = self.stripVisible || self.cockpitVisible
         let appIsActive = self.appIsActive
-        Task.detached { [weak self] in
-            await self?.service?.setVisibility(menuVisible: menuVisible, stripVisible: stripVisible, appIsActive: appIsActive)
+        guard let service else { return }
+        // Deliver visibility changes in order across the actor hop.
+        let previousUpdate = visibilityUpdateTask
+        visibilityUpdateTask = Task { [weak self] in
+            await previousUpdate?.value
+            guard self?.service === service else { return }
+            await service.setVisibility(menuVisible: menuVisible, stripVisible: stripVisible, appIsActive: appIsActive)
         }
     }
 

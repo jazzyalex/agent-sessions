@@ -1452,6 +1452,46 @@ class GrokSingleDriver:
 DRIVERS["grok_single"] = GrokSingleDriver()
 
 
+class GrokUnifiedDriver:
+    """Write one named Grok Build 2.x session using the active account."""
+    name = "grok_unified"
+
+    def run(self, sandbox: Path, env: dict[str, str], prompt: str, timeout: int) -> DriverResult:
+        home = env.get("AGENT_WATCH_SESSION_HOME")
+        if not home:
+            stdout = sandbox / "grok.stdout.txt"
+            stderr = sandbox / "grok.stderr.txt"
+            stdout.write_text("")
+            stderr.write_text("Grok Build 2.x prebump requires --allow-real-home for the active account.")
+            return DriverResult(False, None, stdout, stderr, 4, "sandbox_breach:grok_requires_real_home")
+
+        workdir = sandbox / "workspace"
+        workdir.mkdir(parents=True, exist_ok=True)
+        (workdir / "README.md").write_text("agent-watch prebump probe\n", encoding="utf-8")
+        session_id = str(_uuid.uuid4())
+        try:
+            proc = subprocess.run(
+                ["grok", "--cwd", str(workdir), "--session-id", session_id,
+                 "--sandbox", "enabled", "--always-approve", "--disable-web-search",
+                 "--no-subagents", "--no-memory", "--max-turns", "4",
+                 "--output-format", "streaming-json", "-p", prompt],
+                cwd=workdir, env=env, capture_output=True, text=True, check=False, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            return _timeout_result(sandbox, "grok", timeout, exc)
+        except FileNotFoundError as exc:
+            return _not_found_result(sandbox, "grok", "grok", exc)
+        stdout, stderr = _write_completed_output(sandbox, "grok", proc)
+        root = Path(env.get("GROK_HOME") or Path(home) / ".grok").expanduser()
+        database = root / "agent-host" / "sessions" / session_id / "session.sqlite"
+        if proc.returncode != 0 or not database.is_file():
+            return DriverResult(False, None, stdout, stderr, proc.returncode, "grok_unified_session_missing")
+        return DriverResult(True, database, stdout, stderr, proc.returncode, None)
+
+
+DRIVERS["grok_unified"] = GrokUnifiedDriver()
+
+
 class DeepSeekHarnessHeadlessDriver:
     """Run one bounded, tool-bearing DeepSeek Harness task in the real store.
 
@@ -1642,6 +1682,9 @@ class DeepSeekHarnessHeadlessDriver:
 DRIVERS["deepseek_harness_headless"] = DeepSeekHarnessHeadlessDriver()
 
 
+CLINE_CODEX_PROBE_MODEL = "gpt-6.1-sol"
+
+
 class ClineHeadlessDriver:
     """Cline CLI headless act-mode run that lands in the real session store.
 
@@ -1683,6 +1726,16 @@ class ClineHeadlessDriver:
         except (OSError, ValueError):
             return None
         return value if isinstance(value, dict) else None
+
+    @classmethod
+    def _probe_model(cls, sessions_root: Path, preferred: str | None) -> str | None:
+        if not preferred or not preferred.startswith("cline-free/"):
+            return preferred
+        settings = cls._read_object(sessions_root.parent / "settings" / "providers.json")
+        # ChatGPT OAuth uses the Codex endpoint and cannot serve Cline's free models.
+        if settings and settings.get("lastUsedProvider") == "openai-codex":
+            return CLINE_CODEX_PROBE_MODEL
+        return preferred
 
     @classmethod
     def _transcript_has_tool_turn(cls, manifest: Path) -> bool:
@@ -1750,6 +1803,7 @@ class ClineHeadlessDriver:
         # A file to list and read, so the tool-using prompt has real work to do.
         (workdir / "a.txt").write_text("agent-watch prebump probe\n", encoding="utf-8")
         sessions_root = self._sessions_root(env)
+        model = self._probe_model(sessions_root, env.get("AGENT_WATCH_MODEL"))
         run_started = time.time()
         try:
             proc = subprocess.run(
@@ -1759,8 +1813,7 @@ class ClineHeadlessDriver:
                     "-t", str(max(30, timeout - 20)),
                     "--json",
                     "-c", str(workdir),
-                    # Config `prebump.model` pins a free route; the owner's default may lose its promotion.
-                    *(["-m", env["AGENT_WATCH_MODEL"]] if env.get("AGENT_WATCH_MODEL") else []),
+                    *(["-m", model] if model else []),
                     prompt,
                 ],
                 cwd=workdir,

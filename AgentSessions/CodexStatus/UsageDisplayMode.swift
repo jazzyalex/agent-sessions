@@ -7,6 +7,7 @@ enum QuotaMeterProvider: String, CaseIterable, Identifiable, Sendable {
     case codex
     case claude
     case antigravity
+    case opencodeGo = "opencode_go"
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum QuotaMeterProvider: String, CaseIterable, Identifiable, Sendable {
         case .codex: return "Codex"
         case .claude: return "Claude"
         case .antigravity: return "Antigravity"
+        case .opencodeGo: return "OpenCode Go"
         }
     }
 }

@@ -95,7 +95,7 @@ struct EconomicsAnalyticsView: View {
             if let recordedCost = snapshot.recordedCostUSD {
                 summaryCard(
                     title: "Recorded cost",
-                    value: Self.currency(recordedCost),
+                    value: TranscriptTelemetryPresentation.formattedCostUSD(recordedCost, locale: locale),
                     detail: "From available usage records"
                 )
             }
@@ -365,7 +365,7 @@ struct EconomicsAnalyticsView: View {
             if let recordedCost = row.recordedCostUSD {
                 detailMetric(
                     "Recorded cost",
-                    value: Self.currency(recordedCost),
+                    value: TranscriptTelemetryPresentation.formattedCostUSD(recordedCost, locale: locale),
                     detail: "From available usage records"
                 )
             }

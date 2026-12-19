@@ -372,6 +372,7 @@ private struct WindowKeyObserver: NSViewRepresentable {
 }
 
 struct UnifiedSessionsView: View {
+    @StateObject private var sessionCostRows = SessionCostRows()
     @ObservedObject var unified: UnifiedSessionIndexer
     /// Replaces twelve positional indexer properties. The concrete accessors below resolve
     /// through it; nothing about this view's observation changed except that eleven of the
@@ -1193,7 +1194,9 @@ struct UnifiedSessionsView: View {
 
             TableColumn("Recorded cost") { session in
                 if showRecordedCost {
-                    SessionCostCell(session: session, metric: .recorded)
+                    SessionCostCell(session: session, metric: .recorded,
+                                    row: sessionCostRows.row(for: session), ownsLookup: true,
+                                    showsAPIEquivalent: showAPIEquivalentCost)
                 }
             }
             .width(min: showRecordedCost ? 110 : 0,
@@ -1202,7 +1205,9 @@ struct UnifiedSessionsView: View {
 
             TableColumn("API-equivalent") { session in
                 if showAPIEquivalentCost {
-                    SessionCostCell(session: session, metric: .apiEquivalent)
+                    SessionCostCell(session: session, metric: .apiEquivalent,
+                                    row: sessionCostRows.row(for: session), ownsLookup: !showRecordedCost,
+                                    showsAPIEquivalent: true)
                 }
             }
             .width(min: showAPIEquivalentCost ? 110 : 0,
@@ -4879,6 +4884,24 @@ private struct ProjectCellView: View {
     }
 }
 
+private final class SessionCostRow: ObservableObject {
+    @Published var costs: SessionListCostLoader.Costs?
+}
+
+private final class SessionCostRows: ObservableObject {
+    private let rows = NSCache<NSUUID, SessionCostRow>()
+
+    init() { rows.countLimit = 512 }
+
+    func row(for session: Session) -> SessionCostRow {
+        let key = session.contentRevision as NSUUID
+        if let row = rows.object(forKey: key) { return row }
+        let row = SessionCostRow()
+        rows.setObject(row, forKey: key)
+        return row
+    }
+}
+
 private struct SessionCostCell: View {
     enum Metric {
         case recorded
@@ -4887,37 +4910,62 @@ private struct SessionCostCell: View {
 
     let session: Session
     let metric: Metric
+    @ObservedObject var row: SessionCostRow
+    let ownsLookup: Bool
+    let showsAPIEquivalent: Bool
     @Environment(\.locale) private var locale
-    @State private var cost: Double?
+    @State private var priceManifest = RunwayPriceTable.shared.manifestFingerprint
+    @State private var storageGeneration = 0
 
-    var body: some View {
-        Text(verbatim: cost.map { TranscriptTelemetryPresentation.formattedCostUSD($0, locale: locale) } ?? "—")
+    private struct Request: Equatable {
+        let sessionRevision: UUID
+        let priceManifest: String
+        let storageGeneration: Int
+        let showsAPIEquivalent: Bool
+    }
+
+    private var valueView: some View {
+        let cost = metric == .recorded ? row.costs?.recorded : row.costs?.apiEquivalent
+        return Text(verbatim: cost.map { TranscriptTelemetryPresentation.formattedCostUSD($0, locale: locale) } ?? "—")
             .font(.system(size: 13, weight: .regular, design: .monospaced))
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .task(id: session.contentRevision) {
-                cost = nil
-                let descriptor = SessionSourceRegistry.descriptor(for: session.source)
-                let supported = switch metric {
-                case .recorded: descriptor.telemetry.recordsRequestCost
-                case .apiEquivalent: descriptor.telemetry.cost.isAvailable
-                }
-                guard supported else { return }
+    }
 
-                // Skip rows that scroll offscreen before they settle. The shared
-                // engine coalesces scans when both columns request the same row.
-                do {
-                    try await Task.sleep(for: .milliseconds(150))
-                } catch {
-                    return
+    var body: some View {
+        if ownsLookup {
+            valueView
+                .onReceive(NotificationCenter.default.publisher(
+                    for: RunwayPriceTable.didUpdateNotification, object: RunwayPriceTable.shared
+                ).receive(on: DispatchQueue.main)) { _ in
+                    priceManifest = RunwayPriceTable.shared.manifestFingerprint
                 }
-                let telemetry = await SessionTelemetryEngine.shared.telemetry(for: session)
-                guard !Task.isCancelled else { return }
-                switch metric {
-                case .recorded: cost = telemetry?.sessionRecordedCostUSD
-                case .apiEquivalent: cost = telemetry?.costEstimate?.apiEquivalentUSD
+                .onReceive(NotificationCenter.default.publisher(
+                    for: UnifiedSessionIndexer.openCodeCostStorageDidChange
+                ).receive(on: DispatchQueue.main)) { _ in
+                    if session.source == .opencode { storageGeneration &+= 1 }
                 }
-            }
+                .task(id: Request(sessionRevision: session.contentRevision, priceManifest: priceManifest,
+                                  storageGeneration: storageGeneration, showsAPIEquivalent: showsAPIEquivalent)) {
+                    let telemetry = SessionSourceRegistry.descriptor(for: session.source).telemetry
+                    let needsRecorded = metric == .recorded && telemetry.recordsRequestCost
+                    guard needsRecorded || (showsAPIEquivalent && telemetry.cost.isAvailable) else { return }
+
+                    // A single visible column owns the row lookup. Both cells
+                    // observe its result and can be shown independently.
+                    do {
+                        try await Task.sleep(for: .milliseconds(150))
+                    } catch {
+                        return
+                    }
+                    let prices = RunwayPriceTable.shared.snapshot()
+                    let costs = await SessionListCostLoader.shared.costs(for: session, prices: prices)
+                    guard !Task.isCancelled, prices.manifestFingerprint == RunwayPriceTable.shared.manifestFingerprint else { return }
+                    row.costs = costs
+                }
+        } else {
+            valueView
+        }
     }
 }
 

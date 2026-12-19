@@ -5,6 +5,8 @@ import CryptoKit
 private struct OpenCodeTelemetryMessageRow {
     let id: String
     let observedAt: Date?
+    /// Creation, without the update-time fallback used for display.
+    let attributionAt: Date?
     let role: String?
     let model: String?
     let reasoningEffort: String?
@@ -119,13 +121,104 @@ struct OpenCodeSqliteReader {
         SessionInfoMetrics.shared.beginTranscript(identity: metricIdentity)
         defer { SessionInfoMetrics.shared.endTranscript(identity: metricIdentity) }
         let url = OpenCodeBackendDetector.dbURL(customRoot: customRoot)
+        guard let db = openSessionDatabase(at: url, sessionID: sessionID) else { return nil }
+        defer { sqlite3_close(db) }
+        return queryFullSession(db: db, sessionID: sessionID, dbPath: url.path, afterV2Row: afterV2Row)
+    }
+
+    enum ArchivedSessionRevision {
+        case found(messageCount: Int, updatedAt: Date?)
+        case absent
+        case unavailable
+    }
+
+    /// Read only the pinned session's revision from the database bytes that
+    /// will be archived. V2 and V1 use the same count rules as their list rows.
+    static func archiveRevision(at url: URL, sessionID: String, immutable: Bool = false) -> ArchivedSessionRevision {
         var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
+        let database = immutable ? normalizeSystemAlias(url) : archiveDatabaseURL(url)
+        let path = immutable ? database.absoluteString + "?immutable=1" : database.path
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW
+        guard sqlite3_open_v2(path, &db, flags | (immutable ? SQLITE_OPEN_URI : 0), nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return .unavailable
+        }
+        defer { sqlite3_close(db) }
+        let usesV2 = v2SessionExists(db, sessionID: sessionID)
+        let sessions = usesV2 ? "session_v2" : "session"
+        if !usesV2, !tableExists(db, table: sessions) {
+            return tableExists(db, table: "session_v2") ? .absent : .unavailable
+        }
+        let messages = usesV2 ? "session_message" : "message"
+        let types = OpenCodeV2MessageAdapter.conversationTypes.sorted().map { "'\($0)'" }.joined(separator: ", ")
+        let filter = usesV2 ? " AND type IN (\(types))" : ""
+        let sql = """
+            SELECT s.time_updated, (SELECT COUNT(*) FROM \(messages) WHERE session_id = s.id\(filter))
+            FROM \(sessions) s WHERE s.id = ? LIMIT 1;
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return .unavailable }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, (sessionID as NSString).utf8String, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        switch sqlite3_step(stmt) {
+        case SQLITE_ROW:
+            return .found(messageCount: Int(sqlite3_column_int64(stmt, 1)),
+                          updatedAt: dateFromMillis(sqlite3_column_int64(stmt, 0)))
+        case SQLITE_DONE: return .absent
+        default: return .unavailable
+        }
+    }
+
+    static func openSessionDatabase(at url: URL, sessionID: String) -> OpaquePointer? {
+        // Old single-file archives may retain WAL mode in their headers. Open
+        // saved copies immutably so SQLite can't add untracked archive sidecars.
+        let normalizedURL = normalizeSystemAlias(url)
+        let archives = SessionArchiveManager.shared
+        let isArchive = archives.isManagedArchivePath(source: .opencode, url: normalizedURL)
+        if isArchive, !archives.isArchivedPrimary(source: .opencode, id: sessionID, url: normalizedURL) {
+            return nil
+        }
+        let path = isArchive ? normalizedURL.absoluteString + "?immutable=1" : url.path
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, flags | (isArchive ? SQLITE_OPEN_URI | SQLITE_OPEN_NOFOLLOW : 0), nil) == SQLITE_OK else {
             sqlite3_close(db)
             return nil
         }
-        defer { sqlite3_close(db) }
-        return queryFullSession(db: db, sessionID: sessionID, dbPath: url.path, afterV2Row: afterV2Row)
+        return db
+    }
+
+    private static func archiveDatabaseURL(_ url: URL) -> URL {
+        // Resolve directory aliases such as /var while still rejecting a
+        // symlink at the database itself with SQLITE_OPEN_NOFOLLOW.
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+        return normalizeSystemAlias(parent.appendingPathComponent(url.lastPathComponent))
+    }
+
+    private static func normalizeSystemAlias(_ url: URL) -> URL {
+        let standardized = url.standardizedFileURL
+        if standardized.path.hasPrefix("/var/") {
+            return URL(fileURLWithPath: "/private" + standardized.path)
+        }
+        return standardized
+    }
+
+    /// Materialize the committed SQLite view, including WAL pages, as a single file.
+    /// Use rollback journaling in the copy so opening it cannot add archive sidecars.
+    static func makeArchiveCopy(from source: URL, to destination: URL) -> Bool {
+        var live: OpaquePointer?
+        var copy: OpaquePointer?
+        defer {
+            sqlite3_close(copy)
+            sqlite3_close(live)
+        }
+        guard sqlite3_open_v2(archiveDatabaseURL(source).path, &live, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
+              sqlite3_open_v2(destination.path, &copy, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK,
+              let backup = sqlite3_backup_init(copy, "main", live, "main") else { return false }
+        let step = sqlite3_backup_step(backup, -1)
+        let finish = sqlite3_backup_finish(backup)
+        guard step == SQLITE_DONE, finish == SQLITE_OK else { return false }
+        return sqlite3_exec(copy, "PRAGMA journal_mode=DELETE;", nil, nil, nil) == SQLITE_OK
     }
 
     // MARK: - Freshness probe
@@ -134,11 +227,7 @@ struct OpenCodeSqliteReader {
     /// whether a hydrated transcript snapshot is stale while OpenCode is still writing.
     static func sessionUpdatedAt(customRoot: String?, sessionID: String) -> Date? {
         let url = OpenCodeBackendDetector.dbURL(customRoot: customRoot)
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return nil
-        }
+        guard let db = openSessionDatabase(at: url, sessionID: sessionID) else { return nil }
         defer { sqlite3_close(db) }
         let table = v2SessionExists(db, sessionID: sessionID) ? "session_v2" : "session"
         var stmt: OpaquePointer?
@@ -158,11 +247,8 @@ struct OpenCodeSqliteReader {
     static func telemetryRevision(for session: Session) -> SessionTelemetryRevision? {
         guard session.source == .opencode,
               URL(fileURLWithPath: session.filePath).lastPathComponent == "opencode.db" else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(session.filePath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return nil
-        }
+        let url = URL(fileURLWithPath: session.filePath)
+        guard let db = openSessionDatabase(at: url, sessionID: session.id) else { return nil }
         defer { sqlite3_close(db) }
         guard beginReadTransaction(db) else { return nil }
         defer { rollbackReadTransaction(db) }
@@ -189,11 +275,8 @@ struct OpenCodeSqliteReader {
     ) -> SessionTelemetryProviderScan? {
         guard session.source == .opencode,
               URL(fileURLWithPath: session.filePath).lastPathComponent == "opencode.db" else { return nil }
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(session.filePath, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            sqlite3_close(db)
-            return nil
-        }
+        let url = URL(fileURLWithPath: session.filePath)
+        guard let db = openSessionDatabase(at: url, sessionID: session.id) else { return nil }
         defer { sqlite3_close(db) }
         guard beginReadTransaction(db) else { return nil }
         defer { rollbackReadTransaction(db) }
@@ -238,18 +321,18 @@ struct OpenCodeSqliteReader {
             guard let type = stringValue(part.object["type"]),
                   type.lowercased() == "step-finish" else { continue }
             stepFinishCount += 1
-            guard let tokens = completeStepFinishTokenObject(from: part.object) else {
-                malformedStepFinish = true
-                continue
-            }
+            let tokens = completeStepFinishTokenObject(from: part.object)
+            let costOnlyCompaction = isV2 && part.object["reason"] as? String == "compaction"
+                && part.object["tokens"] == nil
+            malformedStepFinish = malformedStepFinish || (tokens == nil && !costOnlyCompaction)
             let message = messageByID[part.messageID]
             stepUsage.append(OpenCodeTelemetryUsageRow(
                 id: part.id,
                 observedAt: part.observedAt ?? message?.observedAt,
-                attributionAt: message?.observedAt,
+                attributionAt: message?.attributionAt,
                 model: modelID(from: part.object) ?? message?.model,
                 reasoningEffort: reasoningEffort(from: part.object) ?? message?.reasoningEffort,
-                tokens: tokens,
+                tokens: tokens ?? [:],
                 usageFamily: "opencode.step-finish.tokens",
                 completedAt: completionDate(of: part),
                 recordedCostUSD: recordedCost(from: part.object)))
@@ -259,7 +342,8 @@ struct OpenCodeSqliteReader {
         let hasPartTable = isV2 || tableExists(db, table: "part")
         let rawUsageRows: [OpenCodeTelemetryUsageRow]
         var usageUnavailableReason: String?
-        if messageScan.malformedPayload || partScan.malformedPayload {
+        var canAttributeCosts = !messageScan.malformedPayload && !partScan.malformedPayload
+        if !canAttributeCosts {
             // An undecodable row may hide a usage record, a message timestamp,
             // or configuration evidence. Do not present the readable subset as
             // a complete session total.
@@ -269,7 +353,7 @@ struct OpenCodeSqliteReader {
             // Never present the valid subset as the session total. One malformed
             // step-finish record means the provider's request-level accounting is
             // incomplete, even if neighboring records are readable.
-            rawUsageRows = []
+            rawUsageRows = stepUsage
             usageUnavailableReason = "OpenCode step-finish usage is incomplete because one or more records are malformed or missing required token components."
         } else if !stepUsage.isEmpty {
             rawUsageRows = stepUsage
@@ -281,17 +365,19 @@ struct OpenCodeSqliteReader {
             // Pre-step-finish databases have no part table. Their assistant
             // message tokens are the only available usage evidence.
             rawUsageRows = messages.compactMap { message in
-                guard message.role?.lowercased() == "assistant",
-                      let tokens = tokenObject(from: message.object) else { return nil }
+                guard message.role?.lowercased() == "assistant" else { return nil }
+                let tokens = tokenObject(from: message.object)
+                let cost = recordedCost(from: message.object)
+                guard tokens != nil || cost != nil else { return nil }
                 return OpenCodeTelemetryUsageRow(
                     id: message.id,
                     observedAt: message.observedAt,
-                    attributionAt: message.observedAt,
+                    attributionAt: message.attributionAt,
                     model: message.model,
                     reasoningEffort: message.reasoningEffort,
-                    tokens: tokens,
+                    tokens: tokens ?? [:],
                     usageFamily: "opencode.message.tokens",
-                    recordedCostUSD: recordedCost(from: message.object))
+                    recordedCostUSD: cost)
             }
         } else {
             // A modern database has a part table, but without a usable
@@ -315,9 +401,11 @@ struct OpenCodeSqliteReader {
                 return attributionAt >= forkBoundary
             }
             if rawUsageRows.contains(where: { $0.attributionAt == nil }) {
+                canAttributeCosts = false
                 usageUnavailableReason = "Some OpenCode usage could not be attributed to this fork."
             }
         } else if metadata.parentID != nil {
+            canAttributeCosts = false
             usageRows = []
             usageUnavailableReason = "OpenCode fork usage is unavailable because the session creation boundary is missing."
         }
@@ -383,8 +471,8 @@ struct OpenCodeSqliteReader {
             configurationMessages = []
         } else if let forkBoundary = metadata.createdAt {
             configurationMessages = messages.filter { message in
-                guard let observedAt = message.observedAt else { return false }
-                return observedAt >= forkBoundary
+                guard let createdAt = message.attributionAt else { return false }
+                return createdAt >= forkBoundary
             }
         } else if metadata.parentID != nil {
             // Usage already fails closed above when a fork has no creation
@@ -446,6 +534,7 @@ struct OpenCodeSqliteReader {
         var hasComponentBreakdown = true
         var topLineTokens = 0
         for (index, row) in usageRows.enumerated() {
+            guard usageUnavailableReason == nil else { break }
             guard !Task.isCancelled else {
                 return cancelledTelemetryScan(bytesScanned: bytesScanned)
             }
@@ -497,7 +586,9 @@ struct OpenCodeSqliteReader {
                 || tokens["cacheWrite"] != nil
             let hasUsableComponents = hasComponents
                 && !(rowTopLineTokens == 0 && (total ?? 0) > 0)
-            hasComponentBreakdown = hasComponentBreakdown && hasUsableComponents
+            if !tokens.isEmpty {
+                hasComponentBreakdown = hasComponentBreakdown && hasUsableComponents
+            }
             if let total {
                 guard let updatedRecordedTotal = adding(recordedTotalTokens, total) else {
                     usageUnavailableReason = "OpenCode usage is unavailable because recorded token totals exceed the supported integer range."
@@ -512,13 +603,8 @@ struct OpenCodeSqliteReader {
                 break
             }
             displayTotalTokens = updatedDisplayTotal
-            hasDisplayTotal = true
-            if !hasUsableComponents {
-                // Preserve a provider-recorded total-only value for the summary,
-                // but do not create a zero-valued request that can mask it in the
-                // presentation layer or inflate activity counts.
-                continue
-            }
+            hasDisplayTotal = hasDisplayTotal || total != nil || hasUsableComponents
+            guard hasUsableComponents || row.recordedCostUSD != nil else { continue }
 
             // Price-bearing evidence: only the row's own model. Session metadata holds
             // the *current* model, so borrowing it would price an older request at a
@@ -542,8 +628,10 @@ struct OpenCodeSqliteReader {
                 reasoningOutputTokens: reasoning,
                 contextInputTokens: contextInput,
                 recordedCostUSD: row.recordedCostUSD,
-                completedAt: row.completedAt))
+                completedAt: row.completedAt,
+                hasTokenComponents: hasUsableComponents ? nil : false))
 
+            guard hasUsableComponents else { continue }
             let key = SliceKey(model: model, reasoningEffort: row.reasoningEffort, speed: speed)
             var slice = slices[key] ?? TelemetryUsageSlice(
                 model: model, reasoningEffort: row.reasoningEffort, speed: speed)
@@ -568,7 +656,16 @@ struct OpenCodeSqliteReader {
         }
 
         if usageUnavailableReason != nil {
-            events.removeAll(keepingCapacity: false)
+            events = canAttributeCosts ? usageRows.enumerated().compactMap { index, row in
+                guard let cost = row.recordedCostUSD else { return nil }
+                return TelemetryUsageEvent(
+                    recordID: row.id.isEmpty ? nil : row.id, observedAt: row.observedAt,
+                    anchorLine: index, usageFamily: row.usageFamily, ownership: .session,
+                    model: row.model, reasoningEffort: row.reasoningEffort, speed: "standard-normalized",
+                    freshInputTokens: 0, cacheReadTokens: 0, cacheWrite5mTokens: 0,
+                    cacheWrite1hTokens: 0, outputTokens: 0, contextInputTokens: nil,
+                    recordedCostUSD: cost, completedAt: row.completedAt, hasTokenComponents: false)
+            } : []
             slices.removeAll(keepingCapacity: false)
             topLineTokens = 0
             recordedTotalTokens = 0
@@ -587,7 +684,7 @@ struct OpenCodeSqliteReader {
         } else {
             usageSummary = TelemetryUsageSummary(
                 topLineTokens: topLineTokens,
-                hasComponentBreakdown: usageUnavailableReason == nil && hasComponentBreakdown,
+                hasComponentBreakdown: usageUnavailableReason == nil && hasComponentBreakdown && !slices.isEmpty,
                 recordedTotalTokens: usageUnavailableReason == nil && hasRecordedTotal
                     ? recordedTotalTokens : nil,
                 usageFamilies: usageFamilies,
@@ -711,7 +808,7 @@ struct OpenCodeSqliteReader {
         value > 0 ? Date(timeIntervalSince1970: Double(value) / 1000.0) : nil
     }
 
-    private static func recordedCost(from object: [String: Any]) -> Double? {
+    static func recordedCost(from object: [String: Any]) -> Double? {
         guard let number = object["cost"] as? NSNumber,
               CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
         let cost = number.doubleValue
@@ -816,6 +913,7 @@ struct OpenCodeSqliteReader {
                 id: text(stmt, 0),
                 observedAt: dateFromMillis(sqlite3_column_int64(stmt, 1))
                     ?? dateFromMillis(sqlite3_column_int64(stmt, 2)),
+                attributionAt: dateFromMillis(sqlite3_column_int64(stmt, 1)),
                 role: stringValue(object["role"]),
                 model: modelID(from: object),
                 reasoningEffort: reasoningEffort(from: object),
@@ -1095,6 +1193,7 @@ struct OpenCodeSqliteReader {
                 fileSizeBytes: nil,
                 eventCount: msgCount,
                 events: [],
+                storedMessageCount: msgCount,
                 cwd: directory.isEmpty ? nil : directory,
                 repoName: nil,
                 lightweightTitle: sessionTitle,
@@ -1261,8 +1360,12 @@ struct OpenCodeSqliteReader {
         var events: [SessionEvent] = []
         var modelID: String? = storedModelID
         var commandCount = 0
+        var storedMessageCount = 0
 
-        while sqlite3_step(msgStmt) == SQLITE_ROW {
+        var step = sqlite3_step(msgStmt)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(msgStmt) }
+            storedMessageCount += 1
             let msgID = text(msgStmt, 0)
             let msgTimeMs = sqlite3_column_int64(msgStmt, 1)
             guard let dataStr = sqlite3_column_text(msgStmt, 2).map({ String(cString: $0) }) else { continue }
@@ -1290,6 +1393,7 @@ struct OpenCodeSqliteReader {
                                 events: &events,
                                 commandCount: &commandCount)
         }
+        guard step == SQLITE_DONE else { return nil }
 
         return buildFullSession(id: id,
                                 title: title,
@@ -1299,6 +1403,7 @@ struct OpenCodeSqliteReader {
                                 parentID: parentID,
                                 modelID: modelID,
                                 events: events,
+                                storedMessageCount: storedMessageCount,
                                 commandCount: commandCount,
                                 dbPath: dbPath)
     }
@@ -1397,6 +1502,7 @@ struct OpenCodeSqliteReader {
                                          parentID: String?,
                                          modelID: String?,
                                          events: [SessionEvent],
+                                         storedMessageCount: Int,
                                          commandCount: Int,
                                          dbPath: String) -> Session {
         let startDate = timeCreated > 0 ? Date(timeIntervalSince1970: Double(timeCreated) / 1000.0) : nil
@@ -1421,6 +1527,7 @@ struct OpenCodeSqliteReader {
             fileSizeBytes: nil,
             eventCount: nonMetaCount,
             events: events,
+            storedMessageCount: storedMessageCount,
             cwd: directory.isEmpty ? nil : directory,
             repoName: nil,
             lightweightTitle: sessionTitle,
@@ -1629,6 +1736,7 @@ struct OpenCodeSqliteReader {
                     fileSizeBytes: nil,
                     eventCount: meta.count,
                     events: [],
+                    storedMessageCount: meta.count,
                     cwd: row.directory.isEmpty ? nil : row.directory,
                     repoName: nil,
                     lightweightTitle: OpenCodeSessionParser.effectiveSessionTitle(
@@ -1706,8 +1814,12 @@ struct OpenCodeSqliteReader {
         }
         var events: [SessionEvent] = []
         var commandCount = 0
+        var storedMessageCount = 0
         for row in scan.rows {
             guard !Task.isCancelled else { return nil }
+            if OpenCodeV2MessageAdapter.conversationTypes.contains(row.type) {
+                storedMessageCount += 1
+            }
             var partStep = SQLITE_DONE
             if let partStatement, row.type == "assistant" {
                 sqlite3_reset(partStatement)
@@ -1754,6 +1866,7 @@ struct OpenCodeSqliteReader {
                                 parentID: session.parentID,
                                 modelID: session.modelID,
                                 events: events,
+                                storedMessageCount: storedMessageCount,
                                 commandCount: commandCount,
                                 dbPath: dbPath)
     }
@@ -1790,11 +1903,12 @@ struct OpenCodeSqliteReader {
         var messages: [OpenCodeTelemetryMessageRow] = []
         var parts: [OpenCodeTelemetryPartRow] = []
         for row in scan.rows {
-            let observedAt = dateFromMillis(row.timeCreated) ?? dateFromMillis(row.timeUpdated)
+            let createdAt = dateFromMillis(row.timeCreated)
+            let observedAt = createdAt ?? dateFromMillis(row.timeUpdated)
             let bytes = UInt64(row.data.utf8.count)
             guard let adapted = adaptedV2Row(row) else {
                 messages.append(OpenCodeTelemetryMessageRow(
-                    id: row.id, observedAt: observedAt, role: nil, model: nil, reasoningEffort: nil,
+                    id: row.id, observedAt: observedAt, attributionAt: createdAt, role: nil, model: nil, reasoningEffort: nil,
                     object: [:], malformedPayload: true, bytesScanned: bytes))
                 continue
             }
@@ -1802,6 +1916,7 @@ struct OpenCodeSqliteReader {
             messages.append(OpenCodeTelemetryMessageRow(
                 id: row.id,
                 observedAt: observedAt,
+                attributionAt: createdAt,
                 role: stringValue(object["role"]),
                 model: modelID(from: object),
                 reasoningEffort: reasoningEffort(from: object),
@@ -1848,6 +1963,8 @@ struct OpenCodeSqliteReader {
         for row in scan.rows {
             feedDigest("message.id", value: row.id, into: &hasher)
             feedDigest("message.seq", value: String(row.seq), into: &hasher)
+            feedDigest("message.type", value: row.type, into: &hasher)
+            feedDigest("message.time_created", value: String(row.timeCreated), into: &hasher)
             feedDigest("message.time_updated", value: String(row.timeUpdated), into: &hasher)
             feedDigest("message.data", value: row.data, into: &hasher)
         }

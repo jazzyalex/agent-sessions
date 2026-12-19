@@ -1015,3 +1015,133 @@ final class SessionTelemetryEngine: @unchecked Sendable {
         lock.unlock()
     }
 }
+
+/// One lookup returns the two values displayed by a session-list row.
+actor SessionListCostLoader {
+    struct Costs: Equatable, Sendable {
+        let recorded: Double?
+        let apiEquivalent: Double?
+    }
+
+    private struct Key: Hashable {
+        let sessionRevision: UUID
+        let priceManifest: String
+
+        var cacheKey: NSString { "\(sessionRevision.uuidString):\(priceManifest)" as NSString }
+    }
+
+    private struct FileRevision: Equatable {
+        let primary: SessionFileStat
+        let wal: SessionFileStat?
+
+        static func read(for session: Session) -> Self? {
+            let descriptor = SessionSourceRegistry.descriptor(for: session.source)
+            let name = URL(fileURLWithPath: session.filePath).lastPathComponent
+            let usesSharedSQLite = (session.source == .opencode && name == "opencode.db")
+                || (session.source == .hermes && name == "state.db")
+            // Other logical providers may depend on files outside the primary
+            // pathname. Let the engine prove freshness for those sources.
+            guard usesSharedSQLite || descriptor.telemetryRevision == nil,
+                  let primary = SessionFileStat.preciseMetadata(at: URL(fileURLWithPath: session.filePath)) else {
+                return nil
+            }
+            let wal = usesSharedSQLite
+                ? SessionFileStat.preciseMetadata(at: URL(fileURLWithPath: session.filePath + "-wal"))
+                : nil
+            return Self(primary: primary, wal: wal)
+        }
+    }
+
+    private struct Pending {
+        let id: UUID
+        let revision: FileRevision?
+        let task: Task<Costs?, Never>
+        var subscribers: Set<UUID>
+    }
+
+    private final class Cached {
+        let revision: FileRevision
+        let costs: Costs
+
+        init(revision: FileRevision, costs: Costs) {
+            self.revision = revision
+            self.costs = costs
+        }
+    }
+
+    static let shared = SessionListCostLoader()
+    private let cached = NSCache<NSString, Cached>()
+    private var pending: [Key: Pending] = [:]
+    private let read: @Sendable (Session, RunwayPriceSnapshot) async -> SessionTelemetry?
+
+    init(read: @escaping @Sendable (Session, RunwayPriceSnapshot) async -> SessionTelemetry? = { session, prices in
+        await SessionTelemetryEngine.shared.economicsIndexEvidence(for: session, priceSnapshot: prices)?.telemetry
+    }) {
+        self.read = read
+        cached.countLimit = 512
+    }
+
+    func costs(for session: Session, prices: RunwayPriceSnapshot) async -> Costs? {
+        await costs(for: session, prices: prices, retryChangedStorage: true)
+    }
+
+    private func costs(for session: Session, prices: RunwayPriceSnapshot,
+                       retryChangedStorage: Bool) async -> Costs? {
+        guard !Task.isCancelled else { return nil }
+        let key = Key(sessionRevision: session.contentRevision, priceManifest: prices.manifestFingerprint)
+        let revision = FileRevision.read(for: session)
+        if let entry = cached.object(forKey: key.cacheKey), entry.revision == revision { return entry.costs }
+        cached.removeObject(forKey: key.cacheKey)
+
+        let subscriber = UUID()
+        let work: Pending
+        if var current = pending[key], current.revision == revision {
+            current.subscribers.insert(subscriber)
+            work = current
+        } else {
+            pending[key]?.task.cancel()
+            let id = UUID()
+            let task = Task { [read] in
+                let telemetry = await read(session, prices)
+                let result = telemetry.map {
+                    Costs(recorded: $0.sessionRecordedCostUSD, apiEquivalent: $0.costEstimate?.apiEquivalentUSD)
+                }
+                let currentRevision = FileRevision.read(for: session)
+                let current = !Task.isCancelled && currentRevision == revision ? result : nil
+                finish(key: key, id: id, revision: revision, costs: current)
+                return current
+            }
+            work = Pending(id: id, revision: revision, task: task, subscribers: [subscriber])
+        }
+        pending[key] = work
+
+        let result = await withTaskCancellationHandler {
+            await work.task.value
+        } onCancel: {
+            Task { await self.removeSubscriber(subscriber, key: key, id: work.id) }
+        }
+        guard !Task.isCancelled else { return nil }
+        if result == nil, retryChangedStorage, revision != FileRevision.read(for: session) {
+            return await costs(for: session, prices: prices, retryChangedStorage: false)
+        }
+        return result
+    }
+
+    private func finish(key: Key, id: UUID, revision: FileRevision?, costs: Costs?) {
+        guard pending[key]?.id == id else { return }
+        pending.removeValue(forKey: key)
+        guard let revision, let costs else { return }
+        cached.setObject(Cached(revision: revision, costs: costs), forKey: key.cacheKey)
+    }
+
+    private func removeSubscriber(_ subscriber: UUID, key: Key, id: UUID) {
+        guard var work = pending[key], work.id == id else { return }
+        work.subscribers.remove(subscriber)
+        if work.subscribers.isEmpty {
+            pending.removeValue(forKey: key)
+            work.task.cancel()
+        } else {
+            pending[key] = work
+        }
+    }
+}
