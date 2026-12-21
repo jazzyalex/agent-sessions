@@ -456,16 +456,12 @@ struct UnifiedSessionsView: View {
         // value; a mismatch means a newer trigger has since started/finished and
         // this stale result must be dropped (superseded, never interleaved).
         @State private var rowsRebuildGeneration: Int = 0
-	@State private var columnLayoutID: UUID = UUID()
 	// Bumped whenever cachedRows is reassigned as a *wholesale reorder* (same id-set,
 	// different order — i.e. a sort). Feeding this into the Table's .id() forces SwiftUI
 	// to REBUILD the table (O(n)) instead of DIFFING the reorder, whose move-computation
 	// (AppKitOutlineTableCoordinator -> remove(atOffsets:)/move(fromOffsets:toOffset:))
 	// is O(n^2) and beachballs for multiple seconds at ~3,300 rows. See docs/perf-master-plan.md W4.
 	@State private var tableReorderGeneration: Int = 0
-	@AppStorage("UnifiedShowSourceColumn") private var showSourceColumn: Bool = true
-	@AppStorage("UnifiedShowStarColumn") private var showStarColumn: Bool = true
-	@AppStorage("UnifiedShowSizeColumn") private var showSizeColumn: Bool = true
     @AppStorage("UnifiedShowActiveSessionsOnly") private var showActiveSessionsOnly: Bool = false
     @AppStorage(PreferencesKey.Unified.showSubagentHierarchy) private var showSubagentHierarchy: Bool = true
     @AppStorage(TranscriptTelemetryPresentation.visibilityKey) private var showSessionInfo = false
@@ -1114,20 +1110,44 @@ struct UnifiedSessionsView: View {
         }
     }
 
+	    private var tableColumnCustomizationBinding: Binding<TableColumnCustomization<Session>> {
+	        Binding(
+	            get: {
+	                _ = columnVisibility.customizationRevision
+	                return columnVisibility.tableCustomization
+	            },
+	            set: { columnVisibility.applyTableCustomization($0) }
+	        )
+	    }
+
 	    private var sessionTable: some View {
-	        let showTitle = columnVisibility.showTitleColumn
-	        let showModified = columnVisibility.showModifiedColumn
-        let showProject = columnVisibility.showProjectColumn
-        let showMsgs = columnVisibility.showMsgsColumn
+        let modifiedDisplay = SessionIndexer.ModifiedDisplay(rawValue: modifiedDisplayRaw) ?? .relative
         let showRecordedCost = columnVisibility.showRecordedCostColumn
         let showAPIEquivalentCost = columnVisibility.showAPIEquivalentCostColumn
+        let starWidth = ColumnVisibilityStore.Column.star.widthSpec()
+        let sourceWidth = ColumnVisibilityStore.Column.source.widthSpec()
+        let titleWidth = ColumnVisibilityStore.Column.title.widthSpec()
+        let dateWidth = ColumnVisibilityStore.Column.modified.widthSpec(modifiedDisplay: modifiedDisplay)
+        let projectWidth = ColumnVisibilityStore.Column.project.widthSpec()
+        let recordedCostWidth = ColumnVisibilityStore.Column.recordedCost.widthSpec()
+        let apiCostWidth = ColumnVisibilityStore.Column.apiEquivalentCost.widthSpec()
+        let msgsWidth = ColumnVisibilityStore.Column.messages.widthSpec()
+        let sizeWidth = ColumnVisibilityStore.Column.size.widthSpec()
+        let tableIdentity = UnifiedTableIdentityPolicy.tableIdentity(
+            columnLayoutID: columnVisibility.layoutResetToken,
+            reorderGeneration: tableReorderGeneration
+        )
         let columnSort = tableSortOrder
         let rowHeight: CGFloat = usesRelevanceOrder ? 36 : 28
-        return Table(cachedRows, selection: tableSingleSelection, sortOrder: columnSort) {
+        return Table(
+            cachedRows,
+            selection: tableSingleSelection,
+            sortOrder: columnSort,
+            columnCustomization: tableColumnCustomizationBinding
+        ) {
             TableColumn("★") { cellFavorite(for: $0) }
-                .width(min: showStarColumn ? 36 : 0,
-                       ideal: showStarColumn ? 40 : 0,
-                       max: showStarColumn ? 44 : 0)
+                .width(min: starWidth.min, ideal: starWidth.ideal, max: starWidth.max)
+                .customizationID(ColumnVisibilityStore.Column.star.customizationID)
 
             TableColumn("Agent", value: \Session.sourceKey) { s in
                 cellSource(for: s)
@@ -1138,32 +1158,30 @@ struct UnifiedSessionsView: View {
                         focusActiveTerminal(for: s)
                     }
             }
-                .width(min: showSourceColumn ? 90 : 0,
-                       ideal: showSourceColumn ? 100 : 0,
-                       max: showSourceColumn ? 120 : 0)
+            .width(min: sourceWidth.min, ideal: sourceWidth.ideal, max: sourceWidth.max)
+            .customizationID(ColumnVisibilityStore.Column.source.customizationID)
 
             TableColumn("Session", value: \Session.listTitle) { sessionTitleCell(for: $0) }
-            .width(min: showTitle ? 160 : 0,
-                   ideal: showTitle ? 320 : 0,
-                   max: showTitle ? 2000 : 0)
+                .width(min: titleWidth.min, ideal: titleWidth.ideal, max: titleWidth.max)
+                .customizationID(ColumnVisibilityStore.Column.title.customizationID)
 
             TableColumn("Date", value: \Session.modifiedAt) { s in
                 // Both strings come from DateCellStrings, memoized per (session id,
                 // modifiedAt, current minute) -- avoids recomputing the lock-guarded
                 // relative formatter and the absolute Date.FormatStyle string on every
                 // body pass during fast scroll (see DateCellStrings doc comment above).
-                let display = SessionIndexer.ModifiedDisplay(rawValue: modifiedDisplayRaw) ?? .relative
                 let strings = DateCellStrings.strings(for: s)
-                let primary = (display == .relative) ? strings.relative : strings.absolute
-                let helpText = (display == .relative) ? strings.absolute : strings.relative
+                let primary = (modifiedDisplay == .relative) ? strings.relative : strings.absolute
+                let helpText = (modifiedDisplay == .relative) ? strings.absolute : strings.relative
                 Text(primary)
                     .font(.system(size: 13, weight: .regular, design: .monospaced))
                     .foregroundStyle(UnifiedSessionsStyle.timestampColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                     .help(helpText)
             }
-            .width(min: showModified ? 120 : 0,
-                   ideal: showModified ? 120 : 0,
-                   max: showModified ? 140 : 0)
+            .width(min: dateWidth.min, ideal: dateWidth.ideal, max: dateWidth.max)
+            .customizationID(ColumnVisibilityStore.Column.modified.customizationID)
 
             TableColumn("Project", value: \Session.rowRepoDisplay) { s in
                 let display: String = {
@@ -1188,9 +1206,8 @@ struct UnifiedSessionsView: View {
                         }
                     }
             }
-            .width(min: showProject ? 120 : 0,
-                   ideal: showProject ? 160 : 0,
-                   max: showProject ? 240 : 0)
+            .width(min: projectWidth.min, ideal: projectWidth.ideal, max: projectWidth.max)
+            .customizationID(ColumnVisibilityStore.Column.project.customizationID)
 
             TableColumn("Recorded cost") { session in
                 if showRecordedCost {
@@ -1199,9 +1216,8 @@ struct UnifiedSessionsView: View {
                                     showsAPIEquivalent: showAPIEquivalentCost)
                 }
             }
-            .width(min: showRecordedCost ? 110 : 0,
-                   ideal: showRecordedCost ? 120 : 0,
-                   max: showRecordedCost ? 150 : 0)
+            .width(min: recordedCostWidth.min, ideal: recordedCostWidth.ideal, max: recordedCostWidth.max)
+            .customizationID(ColumnVisibilityStore.Column.recordedCost.customizationID)
 
             TableColumn("API-equivalent") { session in
                 if showAPIEquivalentCost {
@@ -1210,18 +1226,18 @@ struct UnifiedSessionsView: View {
                                     showsAPIEquivalent: true)
                 }
             }
-            .width(min: showAPIEquivalentCost ? 110 : 0,
-                   ideal: showAPIEquivalentCost ? 120 : 0,
-                   max: showAPIEquivalentCost ? 150 : 0)
+            .width(min: apiCostWidth.min, ideal: apiCostWidth.ideal, max: apiCostWidth.max)
+            .customizationID(ColumnVisibilityStore.Column.apiEquivalentCost.customizationID)
 
             TableColumn("Msgs", value: \Session.messageCount) { s in
                 Text(String(s.messageCount))
                     .font(.system(size: 13, weight: .regular, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .width(min: showMsgs ? 64 : 0,
-                   ideal: showMsgs ? 64 : 0,
-                   max: showMsgs ? 80 : 0)
+            .width(min: msgsWidth.min, ideal: msgsWidth.ideal, max: msgsWidth.max)
+            .customizationID(ColumnVisibilityStore.Column.messages.customizationID)
 
             // File size column
             TableColumn("Size", value: \Session.fileSizeSortKey) { s in
@@ -1232,12 +1248,22 @@ struct UnifiedSessionsView: View {
                 Text(display)
                     .font(.system(size: 13, weight: .regular, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            .width(min: showSizeColumn ? 72 : 0, ideal: showSizeColumn ? 80 : 0, max: showSizeColumn ? 100 : 0)
+            .width(min: sizeWidth.min, ideal: sizeWidth.ideal, max: sizeWidth.max)
+            .customizationID(ColumnVisibilityStore.Column.size.customizationID)
 
             // Removed separate Refresh column to avoid churn
 	        }
-	        .id(UnifiedTableIdentityPolicy.tableIdentity(columnLayoutID: columnLayoutID, reorderGeneration: tableReorderGeneration))
+	        .id(tableIdentity)
+	        .background(
+                SessionTableColumnBridge(
+                    columnVisibility: columnVisibility,
+                    modifiedDisplay: modifiedDisplay,
+                    tableIdentity: tableIdentity
+                )
+            )
 	        .tableStyle(.inset(alternatesRowBackgrounds: false))
             // Transparent table so the flat "sidebar" pane background shows through;
             // system white zebra is dropped (see listPaneBackground).
@@ -1492,10 +1518,7 @@ struct UnifiedSessionsView: View {
 					}
 					}
         let columnsPane = monitoredPane
-            .onChange(of: columnVisibility.changeToken) { _, _ in refreshColumnLayout() }
-        .onChange(of: showSourceColumn) { _, _ in refreshColumnLayout() }
-        .onChange(of: showSizeColumn) { _, _ in refreshColumnLayout() }
-        .onChange(of: showStarColumn) { _, _ in refreshColumnLayout() }
+            .onChange(of: columnVisibility.layoutResetToken) { _, _ in refreshColumnLayout() }
         return columnsPane
         .onChange(of: searchCoordinator.isRunning) { _, _ in
             updateCachedRows()
@@ -3312,8 +3335,7 @@ struct UnifiedSessionsView: View {
     }
 
 	    private func refreshColumnLayout() {
-		        columnLayoutID = UUID()
-		        updateCachedRows()
+	        updateCachedRows()
 	        ensureDefaultSelectionIfNeeded()
 	        refreshSelectionSourceFromCachedRows()
 	    }
@@ -3338,7 +3360,7 @@ struct UnifiedSessionsView: View {
 
     @ViewBuilder
     private func cellFavorite(for session: Session) -> some View {
-        if showStarColumn {
+        if columnVisibility.showStarColumn {
             Button(action: { unified.toggleFavorite(session) }) {
                 Image(systemName: session.isFavorite ? "star.fill" : "star")
                     .imageScale(.medium)
@@ -3408,6 +3430,8 @@ struct UnifiedSessionsView: View {
             Text(label)
                 .font(.system(size: 12, weight: isSubagentRow ? .light : .regular, design: .monospaced))
                 .foregroundStyle(isSubagentRow ? rowTextColor.opacity(0.7) : rowTextColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
             ForEach(surfacePills, id: \.identity) { surfacePill in
                 Text(surfacePill.label)
                     .font(surfacePill.font)
@@ -5814,6 +5838,135 @@ private struct ToolbarSearchTextField: NSViewRepresentable {
             guard let tf, let window = tf.window else { return }
             _ = window.makeFirstResponder(tf)
         }
+    }
+}
+
+/// Bridges the SwiftUI `Table`'s backing `NSTableView` so columns resize independently
+/// (Finder-style `.noColumnAutoresizing`) instead of uniformly stretching/squishing
+/// neighbors, and preserves exact column widths across sorts, pane resizes, and relaunches.
+struct SessionTableColumnBridge: NSViewRepresentable {
+    let columnVisibility: ColumnVisibilityStore
+    let modifiedDisplay: SessionIndexer.ModifiedDisplay
+    let tableIdentity: String
+
+    final class Coordinator: NSObject {
+        weak var observedTable: NSTableView?
+        var resizeObserver: NSObjectProtocol?
+        var isRestoring = false
+        var lastModifiedDisplay: SessionIndexer.ModifiedDisplay?
+        var observedResetToken: UUID?
+        weak var columnVisibility: ColumnVisibilityStore?
+
+        deinit {
+            if let resizeObserver {
+                NotificationCenter.default.removeObserver(resizeObserver)
+            }
+        }
+
+        func configure(
+            tableView: NSTableView,
+            columnVisibility: ColumnVisibilityStore,
+            modifiedDisplay: SessionIndexer.ModifiedDisplay
+        ) {
+            self.columnVisibility = columnVisibility
+            if observedTable !== tableView {
+                if let resizeObserver {
+                    NotificationCenter.default.removeObserver(resizeObserver)
+                }
+                observedTable = tableView
+                observedResetToken = columnVisibility.layoutResetToken
+                isRestoring = true
+                tableView.columnAutoresizingStyle = .noColumnAutoresizing
+                applyWidths(to: tableView, columnVisibility: columnVisibility, modifiedDisplay: modifiedDisplay)
+                isRestoring = false
+                lastModifiedDisplay = modifiedDisplay
+
+                resizeObserver = NotificationCenter.default.addObserver(
+                    forName: NSTableView.columnDidResizeNotification,
+                    object: tableView,
+                    queue: .main
+                ) { [weak self, weak tableView] note in
+                    guard let self, let tableView, !self.isRestoring else { return }
+                    guard let store = self.columnVisibility, self.observedResetToken == store.layoutResetToken else {
+                        return
+                    }
+                    guard tableView.columnAutoresizingStyle == .noColumnAutoresizing else { return }
+                    guard let tableColumn = note.userInfo?["NSTableColumn"] as? NSTableColumn else { return }
+                    guard let column = ColumnVisibilityStore.Column.fromHeaderTitle(tableColumn.title) else { return }
+                    store.recordUserWidth(tableColumn.width, for: column)
+                }
+            } else {
+                if tableView.columnAutoresizingStyle != .noColumnAutoresizing {
+                    tableView.columnAutoresizingStyle = .noColumnAutoresizing
+                }
+                if lastModifiedDisplay != modifiedDisplay {
+                    lastModifiedDisplay = modifiedDisplay
+                    if columnVisibility.savedWidth(for: .modified) == nil,
+                       let dateCol = tableView.tableColumns.first(where: {
+                           ColumnVisibilityStore.Column.fromHeaderTitle($0.title) == .modified
+                       }) {
+                        isRestoring = true
+                        let spec = ColumnVisibilityStore.Column.modified.widthSpec(modifiedDisplay: modifiedDisplay)
+                        dateCol.width = min(max(spec.ideal, dateCol.minWidth), dateCol.maxWidth)
+                        isRestoring = false
+                    }
+                }
+            }
+        }
+
+        private func applyWidths(
+            to tableView: NSTableView,
+            columnVisibility: ColumnVisibilityStore,
+            modifiedDisplay: SessionIndexer.ModifiedDisplay
+        ) {
+            for tableColumn in tableView.tableColumns {
+                guard let column = ColumnVisibilityStore.Column.fromHeaderTitle(tableColumn.title) else {
+                    continue
+                }
+                let target = columnVisibility.effectiveWidth(for: column, modifiedDisplay: modifiedDisplay)
+                tableColumn.width = min(max(target, tableColumn.minWidth), tableColumn.maxWidth)
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.isHidden = true
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let store = columnVisibility
+        let display = modifiedDisplay
+        let coordinator = context.coordinator
+        DispatchQueue.main.async { [weak nsView] in
+            guard let nsView, let tableView = Self.findSessionTableView(from: nsView) else {
+                return
+            }
+            coordinator.configure(tableView: tableView, columnVisibility: store, modifiedDisplay: display)
+        }
+    }
+
+    static func findSessionTableView(from anchor: NSView) -> NSTableView? {
+        var current: NSView? = anchor.superview
+        for _ in 0..<8 {
+            guard let container = current else { break }
+            var queue: [NSView] = [container]
+            while !queue.isEmpty {
+                let node = queue.removeFirst()
+                if let tv = node as? NSTableView,
+                   !(tv is BlockTableView),
+                   tv.tableColumns.contains(where: { ColumnVisibilityStore.Column.fromHeaderTitle($0.title) != nil }) {
+                    return tv
+                }
+                queue.append(contentsOf: node.subviews)
+            }
+            if container is NSSplitView { break }
+            current = container.superview
+        }
+        return nil
     }
 }
 

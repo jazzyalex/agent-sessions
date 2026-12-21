@@ -129,6 +129,8 @@ enum PreferencesKey {
         static let showSourceColumn = "UnifiedShowSourceColumn"
         static let showSizeColumn = "UnifiedShowSizeColumn"
         static let showStarColumn = "UnifiedShowStarColumn"
+        static let tableColumnCustomization = "UnifiedTableColumnCustomizationV1"
+        static let tableColumnWidths = "UnifiedTableColumnWidthsV1"
         static let hasCommandsOnly = "UnifiedHasCommandsOnly"
         static let showArchivedCodexDesktopOnly = "UnifiedShowArchivedCodexDesktopOnly"
         static let showArchivedClaudeDesktopOnly = "UnifiedShowArchivedClaudeDesktopOnly"
