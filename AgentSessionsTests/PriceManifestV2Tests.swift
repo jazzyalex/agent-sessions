@@ -89,6 +89,7 @@ final class PriceManifestV2Tests: XCTestCase {
             ("gpt-6.3-astra", 8.0, 0.40, 40.0, 10.0, 20.0, 272_000),
             ("gpt-6.2-astra", 8.0, 0.40, 40.0, 10.0, 20.0, 272_000),
             ("gpt-6.2-sol", 2.0, 0.10, 10.0, 2.5, 5.0, 272_000),
+            ("claude-opus-5-6", 4.0, 0.20, 20.0, 5.0, 8.0, 0),
             ("claude-fable-5-2", 8.0, 0.20, 40.0, 10.0, 16.0, 0),
             ("claude-mythos-5-2", 8.0, 0.20, 40.0, 10.0, 16.0, 0)
         ] {
@@ -109,6 +110,18 @@ final class PriceManifestV2Tests: XCTestCase {
             XCTAssertEqual(price.inferenceGeoUSMultiplier, threshold == 0 ? 1.1 : nil, slug)
             XCTAssertNil(snapshot.resolvedPrice(forModel: slug + "-preview"), slug)
         }
+    }
+
+    func testClaudeSonnet56StandardRates() throws {
+        let snapshot = RunwayPriceTable.makeForTesting().snapshot()
+        let price = try XCTUnwrap(snapshot.price(forModel: "claude-sonnet-5-6"))
+        XCTAssertEqual(price.inputPerMTok, 2)
+        XCTAssertEqual(price.cachedInputPerMTok, 0.10)
+        XCTAssertEqual(price.outputPerMTok, 10)
+        XCTAssertEqual(price.cacheWritePerMTok, 2.5)
+        XCTAssertEqual(price.cacheWrite1hPerMTok, 4)
+        XCTAssertEqual(price.inferenceGeoUSMultiplier, 1.1)
+        XCTAssertNil(price.fast)
     }
 
     func testPublishedRouteEstimatesAndAmbiguousModels() throws {

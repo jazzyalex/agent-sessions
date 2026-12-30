@@ -1199,6 +1199,7 @@ final class ClaudeRunwayParserTests: XCTestCase {
 
     func testLoaderKeepsUnavailableGeoInDollarAndWeeklyPresentations() async throws {
         let now = Date(timeIntervalSince1970: 2_000_000)
+        let discoveryRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let logPath = try makeLog(lines: [
             usageLine(id: "anchor", at: now.addingTimeInterval(-90), input: 1,
                       inferenceGeo: "not_available"),
@@ -1225,11 +1226,12 @@ final class ClaudeRunwayParserTests: XCTestCase {
                 identities: [identity],
                 now: now,
                 maxRows: 4,
+                recentSessionsRoot: discoveryRoot,
                 weeklyResetAt: resetAt,
                 weeklyPercentPointsPerDollar: 0.5,
                 weeklyWindowAvailable: true
             )
-            return await ClaudeRunwaySnapshotLoader.snapshot(for: request)
+            return await ClaudeRunwaySnapshotLoader.snapshot(for: request, desktopTitlesRoot: discoveryRoot)
         }
 
         let dollars = await snapshot(rateUnit: .dollarsPerHour)
@@ -1242,6 +1244,44 @@ final class ClaudeRunwayParserTests: XCTestCase {
         XCTAssertEqual(weekly?.rows.first?.confidence, .direct)
         XCTAssertGreaterThan(weekly?.rows.first?.displayRate ?? 0, 0,
                              "a calibrated weekly presentation must not become n/a")
+    }
+
+    func testLoaderPricesClaude56SessionsInDollarAndWeeklyPresentations() async throws {
+        let now = Date(timeIntervalSince1970: 2_000_000)
+        let resetAt = now.addingTimeInterval(7 * 24 * 60 * 60)
+        let discoveryRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let opus = "claude-opus-5-6"
+        let sonnet = "claude-sonnet-5-6"
+        let identities = try [opus, sonnet].map { model in
+            let logPath = try makeLog(lines: [
+                usageLine(id: "anchor", at: now.addingTimeInterval(-90), model: model, input: 1),
+                usageLine(id: "burn", at: now.addingTimeInterval(-5), model: model, output: 300_000,
+                          speed: "standard", inferenceGeo: "global")
+            ])
+            return RunwaySessionIdentity(id: model, displayName: model, isGoal: false, logPaths: [logPath])
+        }
+
+        for unit in [RunwayRateUnit.dollarsPerHour, .weeklyPercentPerHour] {
+            let baseline = RunwayProviderBaseline(
+                source: .claude, remainingPercent: 50, resetAt: resetAt,
+                currentRunoutAt: resetAt, observedAt: now, hasProjectedRunout: false,
+                windowMinutes: 10_080, rateUnit: unit
+            )
+            let request = CodexRunwaySnapshotRequest(
+                baseline: baseline, identities: identities, now: now, maxRows: 4,
+                recentSessionsRoot: discoveryRoot,
+                weeklyResetAt: resetAt, weeklyPercentPointsPerDollar: 0.5, weeklyWindowAvailable: true
+            )
+            let loaded = await ClaudeRunwaySnapshotLoader.snapshot(for: request, desktopTitlesRoot: discoveryRoot)
+            let snapshot = try XCTUnwrap(loaded)
+            XCTAssertEqual(snapshot.baseline.rateUnit, unit)
+            let opusRow = try XCTUnwrap(snapshot.rows.first { $0.id == opus })
+            let sonnetRow = try XCTUnwrap(snapshot.rows.first { $0.id == sonnet })
+            XCTAssertEqual(opusRow.confidence, .direct)
+            XCTAssertEqual(sonnetRow.confidence, .direct)
+            XCTAssertGreaterThan(sonnetRow.displayRate, 0)
+            XCTAssertEqual(opusRow.displayRate, 2 * sonnetRow.displayRate, accuracy: 1e-6)
+        }
     }
 
     /// A burst that straddles a speed switch must price each half at its own tier,

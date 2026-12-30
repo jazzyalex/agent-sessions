@@ -4766,7 +4766,7 @@ final class CodexUsageParserTests: XCTestCase {
         XCTAssertEqual(sonnet55?.cacheWrite1hPerMTok, 4.0)
         XCTAssertEqual(sonnet55?.inferenceGeoUSMultiplier, 1.1)
         XCTAssertEqual(t.price(forModel: "claude-sonnet-5-5-20260928")?.outputPerMTok, 10.0)
-        XCTAssertNil(t.price(forModel: "claude-sonnet-5-6"))
+        XCTAssertNil(t.price(forModel: "claude-sonnet-5-99"))
         XCTAssertEqual(t.price(forModel: "claude-sonnet-4-5-20250929")?.outputPerMTok, 15.0)
         XCTAssertEqual(t.price(forModel: "claude-opus-4-8")?.outputPerMTok, 25.0)   // Opus dropped to $5/$25
         XCTAssertEqual(t.price(forModel: "claude-opus-4-8")?.inputPerMTok, 5.0)
@@ -4887,7 +4887,7 @@ final class CodexUsageParserTests: XCTestCase {
         let table = RunwayPriceTable.makeForTesting()
         let price = try XCTUnwrap(table.price(forModel: "claude-opus-5-5"))
         XCTAssertEqual(table.price(forModel: "claude-opus-5-5-20260922"), price)
-        XCTAssertNil(table.price(forModel: "claude-opus-5-6"))
+        XCTAssertNil(table.price(forModel: "claude-opus-5-99"))
         XCTAssertNil(table.price(forModel: "claude-opus-5-5-preview"))
 
         let standard = try XCTUnwrap(price.rates(for: .standard, contextInputTokens: 900_000))
