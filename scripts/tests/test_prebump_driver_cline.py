@@ -81,6 +81,7 @@ def test_cline_driver_returns_fresh_manifest_with_tool_turn(tmp_path):
         assert cwd == sandbox / "workspace"
         assert (cwd / "a.txt").read_text().strip()
         assert env["HOME"] == str(real_home)
+        assert env["CLINE_TRUST_WORKSPACE"] == "1"
         seen["manifest"] = _write_session(sessions_root, "1_fresh", cwd, tool_turn=True)
         return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
 

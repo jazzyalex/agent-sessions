@@ -12,6 +12,25 @@ import agent_watch_prebump_drivers as drivers
 REPO = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize("use_environment_key", [False, True])
+def test_kimi_probe_selects_the_model_for_its_credential_source(tmp_path, monkeypatch, use_environment_key):
+    def capture(argv, *, env, **kwargs):
+        if use_environment_key:
+            assert "-m" not in argv
+            assert env["KIMI_MODEL_NAME"] == "kimi-k3"
+        else:
+            assert argv[1:3] == ["-m", "moonshot-ai/kimi-k3"]
+            assert "KIMI_MODEL_NAME" not in env
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="synthetic stop")
+
+    monkeypatch.setattr(drivers.subprocess, "run", capture)
+    env = {"AGENT_WATCH_MODEL": "moonshot-ai/kimi-k3"}
+    if use_environment_key:
+        env["KIMI_API_KEY"] = "synthetic-test-key"
+    result = drivers.KimiPromptDriver().run(tmp_path, env, "Use your shell tool", 30)
+    assert result.error == "kimi_prompt_failed rc=1"
+
+
 @pytest.mark.parametrize("protected", ["GH_TOKEN", "GITHUB_TOKEN"])
 def test_workflow_subprocess_strips_github_token_and_keeps_normal_environment(monkeypatch, protected):
     import sys

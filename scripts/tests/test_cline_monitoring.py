@@ -150,7 +150,9 @@ def test_real_cline_config_is_monitored_against_fixture_baseline():
     matrix_versions = agent_watch._read_verified_versions_from_matrix(
         repo / "docs/agent-support/agent-support-matrix.yml"
     )
-    assert agent_watch._verified_versions_by_agent(matrix_versions)["cline"] == "3.0.76"
+    verified = agent_watch._verified_versions_by_agent(matrix_versions)["cline"]
+    assert verified is not None
+    assert agent_watch._compare_semver(verified, "3.0.76") in (0, 1)
 
     manifests = [
         str(repo / "Resources/Fixtures/stage0/agents/cline/cli_tool/cline-cli-tool.json"),

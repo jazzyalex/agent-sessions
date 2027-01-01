@@ -1295,9 +1295,11 @@ class KimiPromptDriver:
         # sandbox authenticate against a backend they do not use — reported as a
         # driver failure when nothing is wrong with the session format.
         api_key = env.get("KIMI_MODEL_API_KEY") or env.get("KIMI_API_KEY")
+        model = env.get("AGENT_WATCH_MODEL")
+        model_args = ["-m", model] if model and not api_key else []
         if api_key:
             env["KIMI_MODEL_API_KEY"] = api_key
-            env["KIMI_MODEL_NAME"] = env.get("AGENT_WATCH_MODEL") or "kimi-k2.7-code"
+            env["KIMI_MODEL_NAME"] = (model or "kimi-k3").rsplit("/", 1)[-1]
             env.setdefault(
                 "KIMI_MODEL_PROVIDER_TYPE",
                 env.get("AGENT_WATCH_MODEL_PROVIDER_TYPE") or "kimi",
@@ -1311,7 +1313,7 @@ class KimiPromptDriver:
         stderr_file = sandbox / "kimi.stderr.txt"
         try:
             proc = subprocess.run(
-                ["kimi", "-p", prompt, "--output-format", "text"],
+                ["kimi", *model_args, "-p", prompt, "--output-format", "text"],
                 cwd=str(sandbox),
                 env=env,
                 stdout=subprocess.PIPE,
@@ -1817,7 +1819,9 @@ class ClineHeadlessDriver:
                     prompt,
                 ],
                 cwd=workdir,
-                env=dict(env),
+                # Cline 3.0.77 requires opt-in for each new workspace. The
+                # working directory is the disposable probe directory above.
+                env={**env, "CLINE_TRUST_WORKSPACE": "1"},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
