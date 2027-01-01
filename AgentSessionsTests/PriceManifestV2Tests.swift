@@ -181,10 +181,16 @@ final class PriceManifestV2Tests: XCTestCase {
         XCTAssertEqual(promotion.inputPerMTok, 0.01)
         XCTAssertEqual(promotion.cachedInputPerMTok, 0.001)
         XCTAssertEqual(promotion.outputPerMTok, 0.04)
-        let list = solar.effective(at: utc("2026-12-16T00:00:00Z"))
-        XCTAssertEqual(list.inputPerMTok, 0.10)
-        XCTAssertEqual(list.cachedInputPerMTok, 0.01)
-        XCTAssertEqual(list.outputPerMTok, 0.40)
+        for time in ["2026-12-16T00:00:00Z", "2027-01-06T23:59:59Z"] {
+            let rate = solar.effective(at: utc(time))
+            XCTAssertEqual(rate.inputPerMTok, 0.03)
+            XCTAssertEqual(rate.cachedInputPerMTok, 0.003)
+            XCTAssertEqual(rate.outputPerMTok, 0.12)
+        }
+        let januaryRate = solar.effective(at: utc("2027-01-07T00:00:00Z"))
+        XCTAssertEqual(januaryRate.inputPerMTok, 0.08)
+        XCTAssertEqual(januaryRate.cachedInputPerMTok, 0.008)
+        XCTAssertEqual(januaryRate.outputPerMTok, 0.32)
     }
 
     func testMAICode2FlashRateChangesOnThePublishedDate() throws {

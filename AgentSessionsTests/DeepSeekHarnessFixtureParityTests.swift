@@ -264,6 +264,20 @@ final class DeepSeekHarnessFixtureParityTests: XCTestCase {
         XCTAssertEqual(normalizedRepresentations[0], normalizedRepresentations[1])
     }
 
+    func testNativeV4FinishProviderIDsRetainTheToolTurn() throws {
+        let dir = try fixtureDir()
+        let original = try DeepSeekHarnessArtifactReader.read(
+            url: dir.appendingPathComponent("v4_tool_session.jsonl"), compression: .plain)
+        let withProviderIDs = try DeepSeekHarnessArtifactReader.read(
+            url: dir.appendingPathComponent("v4_finish_provider_ids.jsonl"), compression: .plain)
+        let before = try DeepSeekHarnessHistoricalNormalizer.normalize(original)
+        let after = try DeepSeekHarnessHistoricalNormalizer.normalize(withProviderIDs)
+        XCTAssertEqual(before.map(\.canonicalType), after.map(\.canonicalType))
+        let toolResult = try XCTUnwrap(after.first { $0.canonicalType == "tool/result" })
+        let message = try XCTUnwrap(toolResult.data["message"] as? [String: Any])
+        XCTAssertEqual(message["toolCallId"] as? String, "call-v4-1")
+    }
+
     /// DSH 0.2.1-rc.2 shapes: required `job/registered` / `job/settled`
     /// records around a shell tool, a failed `assistant/attempt`, a structured
     /// `turn/end` error, and the optional title-request `reasoningEffort`.

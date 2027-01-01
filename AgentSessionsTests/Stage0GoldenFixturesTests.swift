@@ -38,6 +38,8 @@ final class Stage0GoldenFixturesTests: XCTestCase {
             (claude, "\"type\":\"api-request", nil, "request-log records (2.1.303) produce no events"),
             (claude, "\"type\":\"api-request-route\"", nil, "routing and credential metadata belongs to the skipped request-log family"),
             (claude, "\"type\":\"denial-counts\"", .meta, "denial counters are metadata"),
+            (claude, "\"type\":\"call-started\"", .meta, "tool lifecycle records stay out of the transcript"),
+            (claude, "\"type\":\"curious-sprout\"", .meta, "account setup records stay out of the transcript"),
             (claude, "\"savedCopyFraming\"", .meta, "saved file framing remains attachment metadata"),
             (claude, "\"critical_system_reminder\"", .meta, "critical system reminders stay out of the user transcript"),
             (claude, "\"subagent_file_changes\"", .meta, "subagent file-change summaries remain system metadata"),

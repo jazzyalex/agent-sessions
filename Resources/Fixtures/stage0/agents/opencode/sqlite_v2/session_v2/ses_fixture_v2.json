@@ -2,6 +2,7 @@
   "agent": "redacted",
   "cost": 0,
   "directory": "/tmp/fixture",
+  "doorbell": 0,
   "fork_boundary": "redacted",
   "fork_session_id": "redacted",
   "id": "ses_fixture_v2",

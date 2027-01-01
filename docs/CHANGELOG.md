@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixes
 
+- **Solar Mini 4 session costs.** Quota Meter applies Upstage’s published rates from December 16 and January 7 according to when the usage occurred.
 - **Claude Opus 5.6 and Sonnet 5.6 session metering.** Quota Meter can show API-equivalent cost and estimate weekly burn for both models.
 - **OpenCode Go quota refreshes at reset and fits in the floating meter.** Expired readings are hidden until refreshed, and the meter includes the Go section in its height budget.
 - **OpenCode Go quota clears when the key changes during a refresh.** If the meter is visible, it fetches the balance for the new key as soon as it discards the old response.

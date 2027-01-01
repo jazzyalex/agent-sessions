@@ -136,6 +136,8 @@ final class GrokSessionParserTests: XCTestCase {
             if brokenRoot && index == 3 { continue }
             try blob(Data(row.utf8), key: String(repeating: String(format: "%02x", byte), count: 32))
         }
+        // Retained unified sessions can add length-delimited root metadata.
+        root.append(contentsOf: [0x1a, 0x00, 0x3a, 0x00, 0x92, 0x01, 0x00])
         try blob(root, key: rootKey)
         try execute("""
         INSERT INTO ItemTable VALUES ('agentHost:sessionManifest','{"sessionId":"\(sessionID)","manifestVersion":1,"latestRootBlobIdHex":"\(rootKey)"}');
