@@ -186,8 +186,7 @@ def _redaction_leaks(text: str) -> list[str]:
 
 
 def _redact_records(agent: str, records: list[dict]) -> list[dict]:
-    opaque = frozenset(agent_watch._NESTED_OPAQUE_KEYS.get(agent, ()))
-    return [rebuild._redact(rec, opaque) for rec in records]
+    return [rebuild._redact_record(agent, rec) for rec in records]
 
 
 def _collect_drifting_records(agent: str, session_files: list[Path], wanted: set[tuple[str, str]],
@@ -210,7 +209,6 @@ def _collect_drifting_records(agent: str, session_files: list[Path], wanted: set
     kept: list[dict] = []
     remaining = set(wanted)
     remaining_buckets = set(wanted_buckets)
-    opaque = frozenset(agent_watch._NESTED_OPAQUE_KEYS.get(agent, ()))
     try:
         for path in session_files:
             if (not remaining and not remaining_buckets) or len(kept) >= max_records:
@@ -231,7 +229,7 @@ def _collect_drifting_records(agent: str, session_files: list[Path], wanted: set
                     continue
                 if not isinstance(rec, dict):
                     continue
-                red = rebuild._redact(rec, opaque)
+                red = rebuild._redact_record(agent, rec)
                 buckets = rebuild._record_buckets(agent, red, probe)
                 closes = {(b, k) for b, ks in buckets.items() for k in ks} & remaining
                 closes_buckets = set(buckets) & remaining_buckets

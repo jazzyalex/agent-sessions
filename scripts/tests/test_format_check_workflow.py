@@ -12,23 +12,75 @@ import agent_watch_prebump_drivers as drivers
 REPO = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("use_environment_key", [False, True])
-def test_kimi_probe_selects_the_model_for_its_credential_source(tmp_path, monkeypatch, use_environment_key):
+@pytest.mark.parametrize(("wire_model", "profile_model", "selected_alias"), [
+    ("kimi-k3", None, None),
+    ("moonshotai/kimi-k3", None, None),
+    (None, "moonshot-ai/kimi-k3", "moonshot-ai/kimi-k3"),
+    (None, "custom/working-default", None),
+])
+def test_kimi_probe_selects_the_model_for_its_credential_source(
+    tmp_path, monkeypatch, wire_model, profile_model, selected_alias,
+):
+    import agent_watch_workflow as flow
+
+    config = json.loads((REPO / "docs/agent-support/agent-watch-config.json").read_text())
+    model = config["agents"]["kimi"]["prebump"]
+    env = {"AGENT_WATCH_MODEL": model["model"], "AGENT_WATCH_MODEL_ALIAS": model["model_alias"]}
+    kimi_home = tmp_path / ".kimi-code"
+    if wire_model is not None:
+        env.update(AGENT_WATCH_MODEL=wire_model, KIMI_API_KEY="synthetic-test-key")
+    else:
+        kimi_home.mkdir()
+        (kimi_home / "config.toml").write_text(f'default_model = "{profile_model}"\n[models."{profile_model}"]\n')
+
+    wire = kimi_home / "sessions" / "probe" / "agents" / "main" / "wire.jsonl"
+    calls = []
+
     def capture(argv, *, env, **kwargs):
-        if use_environment_key:
-            assert "-m" not in argv
-            assert env["KIMI_MODEL_NAME"] == "kimi-k3"
+        calls.append(argv)
+        if wire_model is None and selected_alias is None and len(calls) == 1:
+            alias = model["model_alias"]
+            assert argv[1:3] == ["-m", alias]
+            message = f'error: Model "{alias}" is not configured in config.toml.'
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr=message)
+        model_args = ["-m", selected_alias] if selected_alias else []
+        assert argv == ["kimi", *model_args, "-p", "Use your shell tool", "--output-format", "text"]
+        if wire_model is not None:
+            assert env["KIMI_MODEL_NAME"] == wire_model
+            assert env["KIMI_MODEL_API_KEY"] == "synthetic-test-key"
         else:
-            assert argv[1:3] == ["-m", "moonshot-ai/kimi-k3"]
             assert "KIMI_MODEL_NAME" not in env
-        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="synthetic stop")
+        wire.parent.mkdir(parents=True)
+        wire.write_text('{"type":"metadata"}\n')
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     monkeypatch.setattr(drivers.subprocess, "run", capture)
-    env = {"AGENT_WATCH_MODEL": "moonshot-ai/kimi-k3"}
-    if use_environment_key:
-        env["KIMI_API_KEY"] = "synthetic-test-key"
-    result = drivers.KimiPromptDriver().run(tmp_path, env, "Use your shell tool", 30)
-    assert result.error == "kimi_prompt_failed rc=1"
+    def run(_):
+        return drivers.KimiPromptDriver().run(tmp_path, env, "Use your shell tool", 30)
+
+    candidate = env["AGENT_WATCH_MODEL"]
+    result, [attempt] = flow.run_with_fallback(run, candidate, [], pytest.fail)
+    assert result.ok and result.session_path == wire
+    expected_model = wire_model or selected_alias or "profile default"
+    assert attempt["model"] == expected_model
+    assert attempt.get("requested_model") == (candidate if expected_model != candidate else None)
+    assert len(calls) == (2 if profile_model and not selected_alias else 1)
+
+
+@pytest.mark.parametrize("model_selector", ["AGENT_WATCH_MODEL_ALIAS", "AGENT_WATCH_MODEL"])
+def test_kimi_alias_auth_failure_does_not_retry_with_profile_default(tmp_path, monkeypatch, model_selector):
+    calls = []
+
+    def capture(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="HTTP 401 Unauthorized")
+
+    monkeypatch.setattr(drivers.subprocess, "run", capture)
+    alias = "moonshot-ai/kimi-k3"
+    result = drivers.KimiPromptDriver().run(tmp_path, {model_selector: alias}, "probe", 30)
+    assert not result.ok
+    assert result.selected_model == alias
+    assert [argv[1:3] for argv in calls] == [["-m", alias]]
 
 
 @pytest.mark.parametrize("protected", ["GH_TOKEN", "GITHUB_TOKEN"])
@@ -160,6 +212,23 @@ def test_summary_uses_report_including_holds():
         "compatibility": {"verdict": "blocked_no_fresh_evidence", "next_action": "retry turn"}}}})
     assert "1.0.0 -> 1.0.1" in table
     assert "turn failed" in table and "retry turn" in table and "Best-effort" in table
+
+
+@pytest.mark.parametrize(("verdict", "latest", "show_hold"), [
+    ("supports_latest", "1.0.1", False),
+    ("blocked_no_fresh_evidence", "1.0.2", False),
+    ("supports_installed_only", "1.0.1", True),
+])
+def test_summary_uses_holds_only_for_unverified_current_targets(verdict, latest, show_hold):
+    import agent_watch_workflow as flow
+
+    table = flow.summary({"results": {"pi": {
+        "installed": {"parsed_version": "1.0.0"},
+        "hold": {"version": "1.0.1", "reason": "needs login"},
+        "compatibility": {"verdict": verdict, "latest_available_version": latest},
+    }}})
+    assert ("needs login" in table) is show_hold
+    assert (verdict in table) is not show_hold
 
 
 def test_summary_routes_absent_stewards_to_verification_not_local_drivers():

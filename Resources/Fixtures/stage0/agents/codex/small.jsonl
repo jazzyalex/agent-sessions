@@ -217,5 +217,5 @@
 {"timestamp":"[trimmed for fixture]","ordinal":0,"type":"world_state","payload":{"full":false,"state":{"additional_context":{"goal_objective":["[trimmed for fixture]","[trimmed for fixture]"]}}}}
 {"timestamp":"[trimmed for fixture]","ordinal":0,"type":"world_state","payload":{"full":false,"state":{"additional_context":{"codex_apps_client_time_context":null,"browser_tabs":["[trimmed for fixture]","[trimmed for fixture]"]}}}}
 {"type":"world_state","payload":{"state":{"model_catalog_change":"[trimmed for fixture]"}}}
-{"type":"world_state","timestamp":"2027-01-01T00:00:00Z","payload":{"state":{"additional_context":{},"grouped_skills":{"access":{},"entries":[],"roots":[],"usage":{},"version":1}}}}
+{"type":"world_state","timestamp":"2027-01-01T00:00:00Z","payload":{"state":{"additional_context":{"mcp_app_sessions":[],"plugin_suggestion_connected":[]},"grouped_skills":{"access":{},"entries":[],"roots":[],"usage":{},"version":1}}}}
 {"type":"event_msg","timestamp":"2027-01-01T00:00:01Z","payload":{"type":"item_completed","item":{"mcpAppResourceUri":"[trimmed for fixture]","type":"McpToolCall"}}}

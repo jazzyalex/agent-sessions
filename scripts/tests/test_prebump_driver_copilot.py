@@ -192,17 +192,19 @@ def test_allow_real_home_retries_with_real_home(tmp_path, monkeypatch):
     (real_home / ".copilot").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(real_home))
 
-    call_count = 0
+    selections = []
 
     class FakeCopilotDriver:
         name = "copilot_prompt"
 
         def run(self, sandbox, env, prompt, timeout):
-            nonlocal call_count
-            call_count += 1
             home = Path(env["HOME"])
+            selected = env.get("AGENT_WATCH_MODEL")
+            selections.append((home == real_home, selected))
+            if selected == "primary-model":
+                return _drv.DriverResult(False, None, sandbox / "out.txt", sandbox / "err.txt", 1, "model not found")
             if home != real_home:
-                # First call: sandbox HOME → simulate breach
+                # The sandboxed fallback attempt reports a breach.
                 return _drv.DriverResult(
                     ok=False,
                     session_path=None,
@@ -237,6 +239,8 @@ def test_allow_real_home_retries_with_real_home(tmp_path, monkeypatch):
                     "driver": "copilot_prompt",
                     "sandbox": {"mode": "home_override", "subdir": "copilot_sandbox"},
                     "prompt": "Run ls.",
+                    "model": "primary-model",
+                    "fallback_models": ["fallback-model"],
                     "timeout_seconds": 30,
                     "env_vars": [],
                     "credential_files": [],
@@ -262,7 +266,7 @@ def test_allow_real_home_retries_with_real_home(tmp_path, monkeypatch):
         "--allow-real-home",
     ])
 
-    assert call_count == 2, f"Driver should be called twice (sandbox + real HOME), got {call_count}"
+    assert selections == [(False, "primary-model"), (False, "fallback-model"), (True, "fallback-model")]
     assert rc in (0, 2), f"Expected rc 0 or 2 (success), got {rc}"
 
 

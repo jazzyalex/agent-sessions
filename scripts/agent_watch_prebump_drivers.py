@@ -39,6 +39,7 @@ class DriverResult:
     # Set when `session_path` is a store shared by many sessions (OpenClaw's
     # per-agent SQLite database), naming the one session this run wrote.
     session_id: str | None = None
+    selected_model: str | None = None
 
 
 @runtime_checkable
@@ -1286,8 +1287,8 @@ class KimiPromptDriver:
         # (env_vars-first: KIMI_API_KEY or KIMI_MODEL_API_KEY) into that
         # shape. When prepare_auth instead copied a real
         # ~/.kimi-code/config.toml via credential_files, neither var is set
-        # here and this block is a no-op -- the copied file's own
-        # default_model/providers already carry a real api_key.
+        # here. Kimi can check whether the copied profile contains the alias
+        # itself, using the profile default if that alias is absent.
         # Endpoint and provider type come from the agent's prebump config
         # (model_base_url / model_provider_type, forwarded as AGENT_WATCH_*),
         # never baked in here: a user whose moonshot provider points at another
@@ -1296,10 +1297,10 @@ class KimiPromptDriver:
         # driver failure when nothing is wrong with the session format.
         api_key = env.get("KIMI_MODEL_API_KEY") or env.get("KIMI_API_KEY")
         model = env.get("AGENT_WATCH_MODEL")
-        model_args = ["-m", model] if model and not api_key else []
+        alias = (env.get("AGENT_WATCH_MODEL_ALIAS") or model) if not api_key else None
         if api_key:
             env["KIMI_MODEL_API_KEY"] = api_key
-            env["KIMI_MODEL_NAME"] = (model or "kimi-k3").rsplit("/", 1)[-1]
+            env["KIMI_MODEL_NAME"] = model or "kimi-k3"
             env.setdefault(
                 "KIMI_MODEL_PROVIDER_TYPE",
                 env.get("AGENT_WATCH_MODEL_PROVIDER_TYPE") or "kimi",
@@ -1311,27 +1312,36 @@ class KimiPromptDriver:
 
         stdout_file = sandbox / "kimi.stdout.txt"
         stderr_file = sandbox / "kimi.stderr.txt"
+        deadline = time.monotonic() + timeout
         try:
-            proc = subprocess.run(
-                ["kimi", *model_args, "-p", prompt, "--output-format", "text"],
-                cwd=str(sandbox),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                check=False,
-                timeout=timeout,
-            )
+            for model_alias in (alias, None) if alias else (None,):
+                selected_model = env["KIMI_MODEL_NAME"] if api_key else model_alias or "profile default"
+                model_args = ["-m", model_alias] if model_alias else []
+                proc = subprocess.run(
+                    ["kimi", *model_args, "-p", prompt, "--output-format", "text"],
+                    cwd=str(sandbox),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    check=False,
+                    timeout=max(0, deadline - time.monotonic()),
+                )
+                if not (model_alias and proc.returncode
+                        and f'Model "{model_alias}" is not configured in config.toml.' in (proc.stderr or "")):
+                    break
             stdout_file.write_text(proc.stdout or "")
             stderr_file.write_text(proc.stderr or "")
             rc = proc.returncode
         except subprocess.TimeoutExpired as exc:
             stdout_file.write_text("")
             stderr_file.write_text(f"timeout after {timeout}s: {exc}")
-            return DriverResult(False, None, stdout_file, stderr_file, 124, f"timeout:{timeout}")
+            return DriverResult(False, None, stdout_file, stderr_file, 124, f"timeout:{timeout}",
+                                selected_model=selected_model)
         except FileNotFoundError as exc:
             stderr_file.write_text(f"kimi not found: {exc}")
-            return DriverResult(False, None, stdout_file, stderr_file, 127, "kimi_not_found")
+            return DriverResult(False, None, stdout_file, stderr_file, 127, "kimi_not_found",
+                                selected_model=selected_model)
 
         # Discover the newest main-agent wire.jsonl under the sandboxed
         # KIMI_CODE_HOME. Restricted to agents/main/ (not agents/<subagent>/)
@@ -1351,8 +1361,9 @@ class KimiPromptDriver:
                     newest_m = m
 
         if rc != 0 or newest is None:
-            return DriverResult(False, newest, stdout_file, stderr_file, rc, f"kimi_prompt_failed rc={rc}")
-        return DriverResult(True, newest, stdout_file, stderr_file, rc, None)
+            return DriverResult(False, newest, stdout_file, stderr_file, rc, f"kimi_prompt_failed rc={rc}",
+                                selected_model=selected_model)
+        return DriverResult(True, newest, stdout_file, stderr_file, rc, None, selected_model=selected_model)
 
 
 DRIVERS["kimi_prompt"] = KimiPromptDriver()

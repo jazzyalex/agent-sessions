@@ -289,12 +289,17 @@ def test_codex_agent_state_map_does_not_expose_agent_ids(tmp_path):
 
 
 def test_codex_world_state_maps_keep_names_and_hide_instance_keys(tmp_path):
+    context_key = "mcp_app_context_01234567_89ab_cdef_0123_456789abcdef"
+    state_key = "mcp_app_state_01234567-89ab-cdef-0123-456789abcdef"
     p = _write(tmp_path, [{
         "type": "world_state",
         "payload": {"state": {
             "base_instructions": "hash",
             "top_level_tools": {"functions.exec": {}, "mcp__private_connector.js": {}},
-            "additional_context": {"mcp_app_context_probe_instance": {"enabled": True}},
+            "additional_context": {
+                context_key: {"enabled": True}, state_key: ["instance state"],
+                "browser_tabs": [], "mcp_app_sessions": [], "plugin_suggestion_connected": [],
+            },
             "grouped_skills": {"version": 1, "entries": []},
         }},
     }])
@@ -302,10 +307,12 @@ def test_codex_world_state_maps_keep_names_and_hide_instance_keys(tmp_path):
     keys = agent_watch._schema_fingerprint_for_agent("codex", p, max_lines=100)["type_keys"]
 
     assert "top_level_tools" in keys["world_state.payload.state"]
-    assert "additional_context" in keys["world_state.payload.state"]
+    assert keys["world_state.payload.state.additional_context"] == [
+        "browser_tabs", "mcp_app_sessions", "plugin_suggestion_connected",
+    ]
     assert keys["world_state.payload.state.grouped_skills"] == ["entries", "version"]
     assert not [b for b in keys if "top_level_tools" in b]
-    assert not [b for b in keys if "additional_context" in b]
+    assert not any(context_key in b or state_key in b for b in keys)
     assert not [k for ks in keys.values() for k in ks if "mcp__private_connector" in k]
 
 

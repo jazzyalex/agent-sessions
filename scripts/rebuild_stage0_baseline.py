@@ -145,6 +145,12 @@ def _redact(value, opaque: frozenset[str], key: str | None = None):
     return value
 
 
+def _redact_record(agent: str, record: dict) -> dict:
+    if agent == "codex":
+        record = agent_watch._without_codex_mcp_app_instance_keys(record)
+    return _redact(record, frozenset(agent_watch._NESTED_OPAQUE_KEYS.get(agent, ())))
+
+
 def _record_buckets(agent: str, record: dict, tmp: Path) -> dict[str, list[str]]:
     """Buckets a single record contributes, fingerprinted the same way as the agent.
 
@@ -353,7 +359,6 @@ def main(argv: list[str]) -> int:
 
     agent = args.agent
     cfg = _load_config(agent)
-    opaque = frozenset(agent_watch._NESTED_OPAQUE_KEYS.get(agent, ()))
     baseline = agent_watch._baseline_type_keys_for_agent(agent, _baseline_paths(agent))
 
     local_schema = cfg.get("weekly", {}).get("local_schema", {})
@@ -413,7 +418,7 @@ def main(argv: list[str]) -> int:
             observed_sidecar, _error = agent_watch._read_json_object(session.parent / "summary.json")
             if not isinstance(observed_sidecar, dict):
                 continue
-            redacted_sidecar = _redact(observed_sidecar, opaque)
+            redacted_sidecar = _redact_record(agent, observed_sidecar)
             (sidecar_probe_dir / "summary.json").write_text(
                 json.dumps(redacted_sidecar) + "\n", encoding="utf-8"
             )
@@ -454,7 +459,7 @@ def main(argv: list[str]) -> int:
                     continue
                 if not isinstance(rec, dict):
                     continue
-                red = _redact(rec, opaque)
+                red = _redact_record(agent, rec)
                 closes = {(b, k) for b, ks in _record_buckets(agent, red, tmp).items()
                           for k in ks} & remaining
                 if closes:

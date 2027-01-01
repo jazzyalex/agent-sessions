@@ -116,6 +116,23 @@ def test_harvested_sample_keeps_no_real_values(tmp_path):
     assert "brand_new_summary_key" in written
 
 
+def test_codex_sample_keeps_fixed_context_and_excludes_instance_keys(tmp_path):
+    instance = "mcp_app_state_01234567-89ab-cdef-0123-456789abcdef"
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(json.dumps({"type": "world_state", "payload": {"state": {"additional_context": {
+        instance: ["private app state"], "plugin_suggestion_connected": ["private suggestion"],
+    }}}}) + "\n")
+    wanted = {("world_state.payload.state.additional_context", "plugin_suggestion_connected")}
+    records = steward_check._collect_drifting_records("codex", [transcript], wanted, set(), 1)
+
+    path, leaks = steward_check._write_redacted_sample("codex", records, None, tmp_path / "sample")
+
+    assert leaks == [] and path is not None
+    written = path.read_text()
+    assert "plugin_suggestion_connected" in written
+    assert instance not in written and "private suggestion" not in written
+
+
 def test_fx_sidecar_drift_writes_redacted_session_json(tmp_path, capsys):
     checkpoint = _fx_session(tmp_path)
     result = _result(

@@ -239,7 +239,10 @@ def run_with_fallback(run, model, fallback_models, classify):
         result = run(candidate)
         entry = {"error": result.error, "stdout_file": str(result.stdout_file), "stderr_file": str(result.stderr_file)}
         reason = None if result.ok else classify(entry)
-        attempt = {"model": candidate, "ok": result.ok, "failure_class": reason}
+        selected_model = result.selected_model or candidate
+        attempt = {"model": selected_model, "ok": result.ok, "failure_class": reason}
+        if selected_model != candidate:
+            attempt["requested_model"] = candidate
         for key in ("stdout_file", "stderr_file"):
             source = Path(entry[key])
             if source.exists():
@@ -511,13 +514,19 @@ def summary(report):
         if diff.get("unknown_keys"):
             drift += " additive keys"
         clears = changes.get("clears") or compat.get("next_action") or "none"
-        status = hold.get("reason") or compat.get("verdict", "unknown")
+        installed = row.get("new_version") or (row.get("installed") or {}).get("parsed_version")
+        latest = compat.get("latest_available_version")
+        verdict = compat.get("verdict", "unknown")
+        supported = verdict == "supports_latest" or (latest is None and compat.get("supports_installed") is True)
+        status = verdict
+        if not supported and hold.get("version") and hold["version"] == (latest or installed):
+            status = hold.get("reason") or status
         if row.get("tier") == "Steward-verified" and not (row.get("installed") or {}).get("parsed_version"):
             status = "awaiting steward"
             clears = "steward verification" + (" via #83" if name == "fx" else "")
         if name == "qwen":
             clears = "owner-provided native evidence; unavailable maintainer lane"
-        installed = row.get("new_version") or (row.get("installed") or {}).get("parsed_version") or "?"
+        installed = installed or "?"
         version = (f"{row['old_version']} -> {installed}" if row.get("old_version") is not None else
                    f"ceiling {row.get('verified_version', '?')}; installed {installed}")
         cells = [name, row.get("tier", "unrecorded"), version,

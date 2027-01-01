@@ -9,6 +9,27 @@ sys.path.insert(0, str(REPO / "scripts"))
 import rebuild_stage0_baseline as rebuild
 
 
+def test_codex_emit_preserves_fixed_context_without_instance_ids(tmp_path, monkeypatch, capsys):
+    instance = "mcp_app_context_01234567_89ab_cdef_0123_456789abcdef"
+    source = tmp_path / "session.jsonl"
+    source.write_text(json.dumps({"type": "world_state", "payload": {"state": {"additional_context": {
+        instance: ["private app context"], "plugin_suggestion_connected": ["private suggestion"],
+    }}}}) + "\n")
+    fixture = tmp_path / "codex" / "small.jsonl"
+    fixture.parent.mkdir()
+    fixture.touch()
+    monkeypatch.setattr(rebuild, "REPO", tmp_path)
+    monkeypatch.setattr(rebuild, "FIXTURES", tmp_path)
+    monkeypatch.setattr(rebuild, "_all_sessions", lambda *_: [source])
+    monkeypatch.setattr(rebuild, "_baseline_paths", lambda _: [str(fixture)])
+
+    assert rebuild.main(["--agent", "codex", "--emit"]) == 0
+
+    context = json.loads(fixture.read_text())["payload"]["state"]["additional_context"]
+    assert context == {"plugin_suggestion_connected": [rebuild.PLACEHOLDER]}
+    assert instance not in capsys.readouterr().out
+
+
 def _write_legacy_session(root: Path) -> Path:
     path = root / "project-1" / "ses_legacy.json"
     path.parent.mkdir(parents=True, exist_ok=True)

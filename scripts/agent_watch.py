@@ -34,7 +34,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 DEFAULT_CONFIG = "docs/agent-support/agent-watch-config.json"
@@ -1252,8 +1252,6 @@ _NESTED_OPAQUE_KEYS: dict[str, set[str]] = {
         # `world_state.payload.state.top_level_tools` (0.163) is the same kind of map,
         # keyed by tool path (`functions.exec`, `mcp__cua_repl.js`).
         "top_level_tools",
-        # World-state context includes entries keyed by MCP app instance IDs.
-        "additional_context",
     },
     # Claude's envelope is rich enough that flat fingerprinting caught envelope drift,
     # but `.message` was opaque — hiding content-block types and the whole `usage`
@@ -1310,6 +1308,23 @@ _NESTED_OPAQUE_KEYS: dict[str, set[str]] = {
 _NESTED_SHALLOW_KEYS: dict[str, set[str]] = {
     "openclaw": {"details"},
 }
+
+_CODEX_MCP_APP_INSTANCE_KEY = re.compile(
+    r"mcp_app_(?:context|state)_[0-9a-f]{8}(?:[-_][0-9a-f]{4}){3}[-_][0-9a-f]{12}", re.IGNORECASE
+)
+
+
+def _without_codex_mcp_app_instance_keys(record: dict[str, Any]) -> dict[str, Any]:
+    """Keep built-in world-state context keys and omit app-instance identifiers."""
+    if record.get("type") != "world_state":
+        return record
+    payload = record.get("payload")
+    state = payload.get("state") if isinstance(payload, dict) else None
+    context = state.get("additional_context") if isinstance(state, dict) else None
+    if not isinstance(context, dict):
+        return record
+    context = {key: value for key, value in context.items() if not _CODEX_MCP_APP_INSTANCE_KEY.fullmatch(key)}
+    return {**record, "payload": {**payload, "state": {**state, "additional_context": context}}}
 
 
 def _nested_bucket_walk(
@@ -1410,6 +1425,7 @@ def _nested_jsonl_schema_fingerprint(
     typed_list_keys: frozenset[str] = frozenset(),
     glued_objects: bool = False,
     shallow_keys: frozenset[str] = frozenset(),
+    normalize_record: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Like `_jsonl_schema_fingerprint`, but walks into nested payload wrappers.
 
@@ -1440,6 +1456,8 @@ def _nested_jsonl_schema_fingerprint(
         for obj in objs:
             if not isinstance(obj, dict):
                 continue
+            if normalize_record is not None:
+                obj = normalize_record(obj)
             t = obj.get("type")
             event_type = t if isinstance(t, str) and t else "<missing-type>"
             type_counts[event_type] = type_counts.get(event_type, 0) + 1
@@ -3583,6 +3601,7 @@ def _schema_fingerprint_for_agent(agent_name: str, path: Path, max_lines: int) -
             typed_list_keys=frozenset(_NESTED_TYPED_LIST_KEYS.get(agent_name, ())),
             glued_objects=agent_name in _GLUED_OBJECT_AGENTS,
             shallow_keys=frozenset(_NESTED_SHALLOW_KEYS.get(agent_name, ())),
+            normalize_record=_without_codex_mcp_app_instance_keys if agent_name == "codex" else None,
         )
     return _jsonl_schema_fingerprint(path, max_lines=max_lines)
 
@@ -7430,13 +7449,12 @@ def _run_prebump(
 
         prompt = str(pb.get("prompt") or "")
         model_override = pb.get("model")
-        if isinstance(model_override, str) and model_override:
-            env["AGENT_WATCH_MODEL"] = model_override
         # Endpoint/provider come from config too, so a driver never bakes in a
         # vendor URL: a CLI whose provider points at a different region, gateway
         # or self-hosted proxy would otherwise be probed against a backend the
         # user does not actually use.
         for cfg_key, env_key in (
+            ("model_alias", "AGENT_WATCH_MODEL_ALIAS"),
             ("model_base_url", "AGENT_WATCH_MODEL_BASE_URL"),
             ("model_provider_type", "AGENT_WATCH_MODEL_PROVIDER_TYPE"),
         ):
@@ -7454,11 +7472,18 @@ def _run_prebump(
 
         try:
             from agent_watch_workflow import guarded_driver_run, run_with_fallback
+            last_model = model_override
+
             def run_model(model):
-                if model:
-                    env["AGENT_WATCH_MODEL"] = model
+                nonlocal last_model
+                last_model = model
+                attempt_env = dict(env)
+                if isinstance(model, str) and model:
+                    attempt_env["AGENT_WATCH_MODEL"] = model
+                if model != model_override:
+                    attempt_env.pop("AGENT_WATCH_MODEL_ALIAS", None)
                 return guarded_driver_run(Path(__file__).resolve().parents[1],
-                                          lambda: driver.run(sandbox, env, prompt, timeout))
+                                          lambda: driver.run(sandbox, attempt_env, prompt, timeout))
             result, model_attempts = run_with_fallback(
                 run_model, model_override, pb.get("fallback_models") or [], _classify_prebump_failure)
         except drv_mod.HygieneError as exc:
@@ -7513,8 +7538,7 @@ def _run_prebump(
             drv_mod.teardown_sandbox(sandbox, keep=args.keep_sandbox)
             env["HOME"] = str(real_home)
             try:
-                result = guarded_driver_run(Path(__file__).resolve().parents[1],
-                                            lambda: driver.run(sandbox, env, prompt, timeout))
+                result = run_model(last_model)
             except drv_mod.HygieneError as exc:
                 entries.append({
                     "agent": agent_name,
