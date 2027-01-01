@@ -18,6 +18,10 @@ Update this file when:
 
 ## Upstream Version Check Log
 
+### 2027-01-01 — stable CLI and format sweep
+
+Nine current stable builds and the installed DeepSeek Harness 0.4.0-rc.1 prerelease passed native tool turns and weekly checks. Redacted fixtures cover Codex grouped skills and MCP resource provenance, Claude lifecycle and tool metadata, Copilot escalation and enforcement counts, the OpenCode SQLite doorbell column, Grok unified root tags, Kimi step metadata, and DeepSeek finish-chunk provider identifiers. The Cline probe now trusts its temporary workspace, and Kimi uses the configured K3 route. OpenClaw needs schema 48, Pi needs fresh OAuth sign-in, legacy Cursor is unavailable, Qwen needs a provider, and Devin and fx await steward evidence. Upstage’s published Solar Mini tariff is now applied by usage date. Evidence `scripts/probe_scan_output/agent_watch/20270101-215250-410615Z-p41772/report.json`.
+
 ### 2026-12-15 — stable CLI and native format sweep
 
 Ten stable builds passed native tool sessions and weekly checks. The installed DeepSeek Harness 0.3.0-rc.2 prerelease passed with redacted system-prompt section metadata. Fixtures also cover Codex persistent turn metadata from an alpha writer, Claude reminder and attribution records, Antigravity tool exit status, Copilot managed model defaults, and Kimi per-step model and provider. OpenClaw 2026.12.12 requires an owner-managed schema 45 to 47 migration, and the legacy Cursor CLI is unavailable. The pricing scan now resolves GPT-6.3 Astra from the published rates. Evidence `scripts/probe_scan_output/agent_watch/20261215-184209-904049Z-p15050/report.json`.

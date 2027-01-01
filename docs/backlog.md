@@ -398,34 +398,42 @@ CHANGELOG already records it. The `##` sections are areas of the codebase, not p
 - **To close:** verify units and coverage, then test attribution across repeated item IDs and streaming chunks.
 
 ### Recent model prices still missing a reliable historical rate
-> **open** · sev: med · urg: low · verified 2026-12-15
+> **open** · sev: med · urg: low · verified 2027-01-01
 
 - **What:** `big-pickle` is a free OpenCode stealth model with no disclosed API-equivalent rate. OpenRouter's `~anthropic/claude-fable-latest` can point to different generations, so alias-only logs cannot recover the billed model. DeepSeek Harness usage records identify `deepseek-official` as the provider for sampled `deepseek-flash` requests. The API charges different rates in weekday peak windows, with an exception for Chinese public holidays. The manifest's date-based periods cannot express those rules. Antigravity's `MODEL_PLACEHOLDER_M533` has no confirmed model identity.
 - **Covered:** The manifest preserves the OpenCode V4.1 Flash list rate for historical usage and applies its documented discount starting November 22 UTC, the first full UTC day following publication. The matching free routes retain their labels and use the API-equivalent estimates. Nemotron 3.5 Super VL retains its published OpenRouter list rate. [OpenCode discount announcement](https://github.com/anomalyco/opencode/commit/cd5752f7fabce70f7db7d2a1ec1461cdcb4e728a)
 - One Antigravity `MODEL_PLACEHOLDER_M533` planner response followed a Gemini 4 Neon Medium selection and a planner response with an explicit matching slug. The placeholder currently takes precedence over the active model. Confirm the route independently before assuming the same mapping for other sessions. [Usage attribution](../AgentSessions/Telemetry/AntigravityTelemetryAccumulator.swift)
-- Upstage lists the Solar Mini 4.5 standard rate in its model reference and a different schedule beginning December 16 on its pricing page. Confirm the applicable post-promotion rate before changing the manifest. [Model reference](https://console.upstage.ai/docs/models/solar-mini-4-5) · [Upstage pricing](https://www.upstage.ai/pricing/api?model=solar-mini-4-5)
+- The January 1 scan found two unresolved aliases, Codex `sol` and Antigravity `gemini-4-hydrogen-tiered-high`. The Antigravity CLI catalog lists the public `gemini-4-hydrogen-high` identifier. Confirm the exact relationship before assigning the observed alias a price.
+- Solar Mini 4 now uses the dated Solar Mini 4.5 tariff that Upstage publishes for the aliased route. [Alias documentation](https://console.upstage.ai/docs/models/solar-mini-4) · [Dated tariff](https://www.upstage.ai/pricing/api?model=solar-mini-4-5)
 - **To close:** recover concrete response model IDs for moving aliases, or add tariff support with provider timezone and calendar boundary tests. Keep stealth models without a published estimate unavailable. [OpenRouter alias](https://openrouter.ai/~anthropic/claude-fable-latest/) · [OpenCode rates](https://opencode.ai/docs/console/models) · [DeepSeek rates](https://api-docs.deepseek.com/quick_start/pricing/)
 
 ### Session provenance and Kimi response attribution
-> **open** · sev: low · urg: low · verified 2026-12-15
+> **open** · sev: low · urg: low · verified 2027-01-01
 
 - **Claude Code:** the six-session sweep sample recorded 2,174 `data-flow-records` across five sessions and six `derived-from` records across three. The [Claude parser](../AgentSessions/Services/ClaudeSessionParser.swift) retains them as metadata. Check which MCP tool sources or related sessions can be mapped reliably before showing a label or a link.
 - **Codex:** `session_meta.payload.history_base` and `attached_thread` occurred during the full-store fixture rebuild. Verify the referenced thread and range against production discovery before proposing an attachment or inherited-history link.
+- A retained Codex MCP tool completion carried `mcpAppResourceUri`. A compacted record also carried `mcp_resource_origins` with call, connector, turn, and link identifiers. Verify that these records can be joined to a visible tool event and that opening a resource is appropriate for the connector before exposing a link. [Redacted fixture](../Resources/Fixtures/stage0/agents/codex/small.jsonl)
 - **Kimi:** a native 2.8.1 probe reported `turn.ended.replyModel` and `modelSteps` once. [Usage attribution](../AgentSessions/Telemetry/KimiTelemetryAccumulator.swift) reads the model from `usage.record` and falls back to the configuration timeline. Compare request, reply and usage models across more sessions before using turn-level data for cost attribution.
 - Two native Kimi 2.10.1 `step.end` events carried both `model` and `provider`. Check their agreement with the recorded usage before using them to name the billed model. Local native report `scripts/probe_scan_output/agent_watch/20261215-183353-825147Z-p8734-prebump/report.json`
 - **To close:** collect redacted evidence with a resolvable origin or a request/reply disagreement and test the mapping before changing transcript links or price attribution.
 
 ### Claude shell edit summaries and prompt text authorship
-> **open** · sev: low · urg: low · verified 2026-12-15
+> **open** · sev: low · urg: low · verified 2027-01-01
 
 - A Claude 2.1.345/2.1.346 sample contained typed `bashEditDiff` counts and `textAuthors` ranges. The range metadata could identify attributed text, and the edit summaries could explain file changes in a shell turn. Local december 14 report `scripts/probe_scan_output/agent_watch/20261214-170003-723807Z-p13181/report.json` · [Redacted fixture](../Resources/Fixtures/stage0/agents/claude/small.jsonl)
+- Claude 2.1.358 emitted `toolRefusal.advice` and `toolRefusal.lead` on two tool-result envelopes and additional edit-diff fields. Compare refusal metadata with the visible tool output before displaying it. Local weekly report `scripts/probe_scan_output/agent_watch/20270101-213614-528536Z-p30529/report.json`
 - Confirm edit scope, author semantics and range units with native examples before showing a user-facing summary or attribution.
 
 ### OpenClaw 2026.12.12 requires a local state migration
-> **open** · sev: med · urg: med · verified 2026-12-15
+> **closed** · 2026-12-16 · `45c472e8`
 
-- The installed build rejected `agents.defaults.compaction`. A temporary config copy without that setting passed validation. The local agent then refused the existing schema-45 database and requested an upgrade to schema 47 after active agents stop. Local original probe `scripts/probe_scan_output/agent_watch/20261215-183355-818447Z-p8753-prebump/report.json` · Local isolated retry `scripts/probe_scan_output/agent_watch/20261215-183532-329655Z-p10237-prebump/report.json`
-- Complete the vendor migration in an owner maintenance window, then rerun the local tool-session probe and weekly discovery check.
+Schema 47 passed the offline parser and baseline checks recorded in [the support ledger](agent-support/agent-support-ledger.yml).
+
+### OpenClaw 2026.12.27 requires SQLite schema 48
+> **open** · sev: med · urg: med · verified 2027-01-01
+
+- The installed 2026.12.27 CLI stopped its local tool probe because the database is still on schema 47. The CLI requires schema 48 and asks for active agents to stop before migration. Local probe `scripts/probe_scan_output/agent_watch/20270101-214215-063828Z-p32831-prebump/report.json`
+- Complete the vendor migration in an owner maintenance window, then rerun the local tool probe and weekly discovery check.
 
 ### Verify Grok Build usage and additional stores
 > **open** · sev: low · urg: low · verified 2026-12-10
