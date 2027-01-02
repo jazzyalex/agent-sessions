@@ -2,214 +2,155 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Banner preview — agent-sessions-social-card</title>
+<title>Social banner source — Agent Sessions</title>
+<!--
+  Source for docs/assets/social-banners/*.png. Not published (underscore directory).
+  Render every size with: node scripts/render_social_banners.js
+  The layout is authored 630px tall; the renderer sets the viewport width per format
+  and scales with deviceScaleFactor, so nothing here is sized per output.
+-->
 <style>
-  :root {
-    --bg: #f5f5f7;
-    --card: #ffffff;
-    --ink: #1d1d1f;
-    --muted: #6e6e73;
-    --hair: rgba(0, 0, 0, 0.08);
-    --accent: #0a84ff;
-  }
   * { box-sizing: border-box; }
   html, body {
     margin: 0;
-    padding: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
-    background: #d0d2d6;
-    color: var(--ink);
+    height: 100%;
+    background: #08090c;
+    font-family: "Inter Display", "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
     -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
-  .stage {
-    min-height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 40px 24px 80px;
-    flex-direction: column;
-    gap: 16px;
-  }
-  .label {
-    font-size: 12px;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #555;
-  }
-
-  /* The banner — exact 1200x630 og:image dimensions */
   .banner {
-    width: 1200px;
-    height: 630px;
-    background:
-      radial-gradient(ellipse 70% 80% at 50% -10%, #ffffff 0%, #f5f5f7 55%, #ececef 100%);
-    color: var(--ink);
     position: relative;
+    width: 100vw;
+    height: 100vh;
     overflow: hidden;
-    display: grid;
-    grid-template-rows: auto 1fr;
-    padding: 56px 72px 0;
-    isolation: isolate;
+    color: #f5f5f7;
+    background:
+      radial-gradient(ellipse 46% 70% at 58% 82%, rgba(240, 150, 60, 0.38) 0%, rgba(240, 150, 60, 0) 70%),
+      radial-gradient(ellipse 55% 80% at 100% 0%, rgba(41, 151, 255, 0.26) 0%, rgba(41, 151, 255, 0) 70%),
+      linear-gradient(180deg, #11131a 0%, #07080b 100%);
   }
 
-  /* subtle vignette ring */
-  .banner::after {
-    content: "";
-    position: absolute; inset: 0;
-    pointer-events: none;
-    box-shadow: inset 0 -180px 160px -120px rgba(0,0,0,0.06);
+  .copy {
+    position: absolute;
+    left: 60px;
+    top: 0;
+    bottom: 0;
+    width: 490px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding-bottom: 6px;
   }
-
-  .head {
+  .brand {
     display: flex;
     align-items: center;
-    gap: 18px;
+    gap: 14px;
+    margin-bottom: 34px;
   }
-  .icon {
-    width: 64px; height: 64px;
-    border-radius: 14px;
-    box-shadow: 0 4px 14px rgba(0,0,0,0.10), 0 1px 2px rgba(0,0,0,0.06);
-    display: block;
-  }
-  .wordmark {
-    font-size: 40px;
-    line-height: 1;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-  }
-  .tag {
-    margin-left: auto;
-    font-size: 13px;
-    color: var(--muted);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    border: 1px solid var(--hair);
-    padding: 8px 14px;
-    border-radius: 999px;
-    background: rgba(255,255,255,0.6);
-    backdrop-filter: blur(6px);
-  }
-
-  .body {
-    display: grid;
-    grid-template-columns: 1fr;
-    align-content: start;
-    padding-top: 28px;
-    position: relative;
-  }
-
-  .headline {
-    font-size: 56px;
+  .brand img { width: 52px; height: 52px; display: block; }
+  .brand span { font-size: 27px; font-weight: 600; letter-spacing: -0.015em; }
+  h1 {
+    margin: 0;
+    font-size: 58px;
     line-height: 1.04;
     font-weight: 700;
-    letter-spacing: -0.025em;
-    max-width: 880px;
-  }
-  .headline em {
-    font-style: normal;
-    color: var(--muted);
-    font-weight: 600;
+    letter-spacing: -0.032em;
   }
   .sub {
-    margin-top: 14px;
-    font-size: 20px;
-    line-height: 1.4;
-    color: var(--muted);
-    max-width: 760px;
+    margin: 24px 0 0;
+    font-size: 23px;
+    line-height: 1.38;
+    color: #aeaeb2;
+    letter-spacing: -0.008em;
   }
-
-  .agents {
-    margin-top: 22px;
+  .sub b { color: #f5f5f7; font-weight: 600; }
+  .sub em { color: #f2a24a; font-style: normal; font-weight: 600; }
+  .facts {
+    margin: 32px 0 0;
     display: flex;
     gap: 8px;
-    flex-wrap: wrap;
   }
-  .pill {
+  .facts span {
     font-size: 13px;
-    color: var(--ink);
-    background: #ffffff;
-    border: 1px solid var(--hair);
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: #d1d1d6;
+    padding: 8px 12px;
     border-radius: 999px;
-    padding: 7px 13px;
-    font-weight: 500;
-    letter-spacing: -0.005em;
-    box-shadow: 0 1px 0 rgba(255,255,255,0.6) inset, 0 1px 2px rgba(0,0,0,0.03);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.05);
+    white-space: nowrap;
   }
-  .pill b { font-weight: 600; }
-  .pill .dim { color: var(--muted); font-weight: 500; }
 
-  /* Floating screenshot card, anchored bottom-right */
-  .shot {
+  /* The app window: a real screenshot, cropped to the session list and bled off the
+     right and bottom edges so row text stays legible at feed size. */
+  .window {
+    --s: 0.66;                      /* screenshot scale */
     position: absolute;
-    right: -56px;
-    bottom: -180px;
-    width: 760px;
-    border-radius: 14px;
+    left: 650px;
+    top: 48px;
+    right: -40px;
+    bottom: -40px;
+    border-top-left-radius: 15px;
+    overflow: hidden;
+    background: #fff;
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.14),
+      0 40px 100px rgba(0, 0, 0, 0.7),
+      0 8px 24px rgba(0, 0, 0, 0.5);
+  }
+  /* The list is shown scrolled: the toolbar and column header come from the top of
+     the screenshot, the rows from further down where Codex and Claude interleave. */
+  .window .chrome, .window .rows { position: absolute; left: 0; right: 0; overflow: hidden; }
+  .window .chrome { top: 0; height: calc(170px * var(--s)); }
+  .window .rows { top: calc(170px * var(--s)); bottom: 0; }
+  .window img {
+    position: absolute;
+    /* window chrome starts at (112, 76) in the 3282px-wide source screenshot */
+    left: calc(-112px * var(--s));
+    width: calc(3282px * var(--s));
+    height: auto;
+    display: block;
+  }
+  .window .chrome img { top: calc(-76px * var(--s)); }
+  .window .rows img { top: calc(-806px * var(--s)); }   /* row 11 of the list */
+
+  /* Quota Meter: the real floating panel, cropped above its fourth block, sitting in
+     front of the window the way it floats over the desktop. */
+  .meter {
+    position: absolute;
+    left: 556px;
+    top: 282px;
+    width: min(590px, calc(100vw - 556px - 44px));   /* narrower formats keep the bars in frame */
+    aspect-ratio: 896 / 476;
+    border-radius: 15px;
     overflow: hidden;
     box-shadow:
-      0 1px 0 rgba(255,255,255,0.7) inset,
-      0 30px 60px -22px rgba(0,0,0,0.28),
-      0 12px 28px -10px rgba(0,0,0,0.14),
-      0 0 0 1px rgba(0,0,0,0.06);
-    transform: rotate(-1.4deg);
-    background: #fff;
+      0 0 0 1px rgba(255, 255, 255, 0.16),
+      0 36px 80px rgba(0, 0, 0, 0.75),
+      0 10px 26px rgba(0, 0, 0, 0.55);
   }
-  .shot img {
-    display: block;
-    width: 100%;
-    height: auto;
-  }
-
-  .foot {
-    position: absolute;
-    left: 72px;
-    bottom: 36px;
-    font-size: 14px;
-    color: var(--muted);
-    display: flex;
-    gap: 14px;
-    align-items: center;
-  }
-  .foot .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .meter img { display: block; width: 100%; height: auto; }
 </style>
 </head>
 <body>
-  <div class="stage">
-    <div class="label">og:image preview — 1200 × 630</div>
-
-    <div class="banner" id="banner">
-      <div class="head">
-        <img class="icon" src="icon.png" alt="">
-        <div class="wordmark">Agent Sessions</div>
-        <div class="tag">macOS · open source</div>
+  <div class="banner">
+    <div class="copy">
+      <div class="brand">
+        <img src="../assets/app-icon-512.png" alt="">
+        <span>Agent Sessions</span>
       </div>
-
-      <div class="body">
-        <div class="headline">
-          Local history for<br>AI coding agents.
-        </div>
-        <div class="sub">
-          Search, inspect, and recover sessions across the agents you actually use — without leaving your Mac.
-        </div>
-
-        <div class="agents">
-          <span class="pill"><b>Codex</b> <span class="dim">CLI · Desktop</span></span>
-          <span class="pill"><b>Claude</b> <span class="dim">CLI · Desktop</span></span>
-          <span class="pill"><b>Cursor</b></span>
-          <span class="pill"><b>Gemini</b></span>
-          <span class="pill"><b>Copilot</b></span>
-        </div>
-
-        <div class="shot">
-          <img src="screenshot.png" alt="">
-        </div>
-      </div>
-
-      <div class="foot">
-        <span>jazzyalex.github.io/agent-sessions</span>
-      </div>
+      <h1>Find the agent session you need.</h1>
+      <p class="sub">Search local history from <b>Codex</b>, <b>Claude&nbsp;Code</b>, <b>Cursor</b>, and 13 more coding agents. See <em>which session is burning your quota</em>.</p>
+      <p class="facts"><span>Open source</span><span>Native Mac app</span><span>No telemetry</span></p>
     </div>
+    <div class="window">
+      <div class="chrome"><img src="../assets/marketing/screenshots/agent-sessions-codex-claude-history.png" alt=""></div>
+      <div class="rows"><img src="../assets/marketing/screenshots/agent-sessions-codex-claude-history.png" alt=""></div>
+    </div>
+    <div class="meter"><img src="../assets/antigravity-quota-meter-v8.png" alt=""></div>
   </div>
 </body>
 </html>
