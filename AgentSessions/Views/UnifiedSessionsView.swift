@@ -202,6 +202,48 @@ private enum CockpitNavigationUserInfoKey {
     static let workingDirectory = "workingDirectory"
 }
 
+/// Proportional macOS typography for the session list table. Monospaced fonts are
+/// reserved for code blocks and command strings in the transcript, not list prose.
+enum SessionListTypography {
+    static let titleFontSize: CGFloat = 13
+    static let sideChatParentFontSize: CGFloat = 11.5
+    static let excerptFontSize: CGFloat = 11.5
+    static let metadataFontSize: CGFloat = 12
+    static let worktreeFontSize: CGFloat = 10.5
+    static let agentFontSize: CGFloat = 12
+    static let badgeFontSize: CGFloat = 10
+    static let childCountFontSize: CGFloat = 11
+    static let inlineActionFontSize: CGFloat = 11
+
+    static func titleFontWeight(hasExcerpt: Bool) -> Font.Weight {
+        hasExcerpt ? .medium : .regular
+    }
+
+    static func titleFont(hasExcerpt: Bool) -> Font {
+        .system(size: titleFontSize, weight: titleFontWeight(hasExcerpt: hasExcerpt))
+    }
+
+    static func agentFont(isSubagentRow: Bool) -> Font {
+        .system(size: agentFontSize, weight: isSubagentRow ? .regular : .medium)
+    }
+
+    static let sideChatParentFont = Font.system(size: sideChatParentFontSize, weight: .regular)
+    static let excerptFont = Font.system(size: excerptFontSize, weight: .regular)
+    static let excerptMatchFont = Font.system(size: excerptFontSize, weight: .semibold)
+    static let metadataFont = Font.system(size: metadataFontSize, weight: .regular)
+    static let tabularMetadataFont = Font.system(size: metadataFontSize, weight: .regular).monospacedDigit()
+    static let worktreeFont = Font.system(size: worktreeFontSize, weight: .regular)
+    static let badgeFont = Font.system(size: badgeFontSize, weight: .medium)
+    static let badgeEmphasizedFont = Font.system(size: badgeFontSize, weight: .semibold)
+    static let childCountFont = Font.system(size: childCountFontSize, weight: .medium).monospacedDigit()
+    static let inlineActionFont = Font.system(size: inlineActionFontSize, weight: .medium)
+
+    /// Matching AppKit font for measuring Date/numeric column widths in tests and layout helpers.
+    static var tabularMetadataNSFont: NSFont {
+        NSFont.monospacedDigitSystemFont(ofSize: metadataFontSize, weight: .regular)
+    }
+}
+
 private enum UnifiedSessionsStyle {
     static let selectionAccent = Color(hex: "007acc")
     static let timestampColor = Color(hex: "8E8E93")
@@ -1157,7 +1199,7 @@ struct UnifiedSessionsView: View {
                 let primary = (display == .relative) ? strings.relative : strings.absolute
                 let helpText = (display == .relative) ? strings.absolute : strings.relative
                 Text(primary)
-                    .font(.system(size: 13, weight: .regular, design: .monospaced))
+                    .font(SessionListTypography.tabularMetadataFont)
                     .foregroundStyle(UnifiedSessionsStyle.timestampColor)
                     .help(helpText)
             }
@@ -1216,7 +1258,7 @@ struct UnifiedSessionsView: View {
 
             TableColumn("Msgs", value: \Session.messageCount) { s in
                 Text(String(s.messageCount))
-                    .font(.system(size: 13, weight: .regular, design: .monospaced))
+                    .font(SessionListTypography.tabularMetadataFont)
                     .foregroundStyle(.secondary)
             }
             .width(min: showMsgs ? 64 : 0,
@@ -1230,7 +1272,7 @@ struct UnifiedSessionsView: View {
                     return "—"
                 }()
                 Text(display)
-                    .font(.system(size: 13, weight: .regular, design: .monospaced))
+                    .font(SessionListTypography.tabularMetadataFont)
                     .foregroundStyle(.secondary)
             }
             .width(min: showSizeColumn ? 72 : 0, ideal: showSizeColumn ? 80 : 0, max: showSizeColumn ? 100 : 0)
@@ -3406,7 +3448,7 @@ struct UnifiedSessionsView: View {
                     .accessibilityLabel(Text("\(label) \(liveState == .activeWorking ? "active" : "open") session"))
             }
             Text(label)
-                .font(.system(size: 12, weight: isSubagentRow ? .light : .regular, design: .monospaced))
+                .font(SessionListTypography.agentFont(isSubagentRow: isSubagentRow))
                 .foregroundStyle(isSubagentRow ? rowTextColor.opacity(0.7) : rowTextColor)
             ForEach(surfacePills, id: \.identity) { surfacePill in
                 Text(surfacePill.label)
@@ -3546,7 +3588,7 @@ struct UnifiedSessionsView: View {
         }
 
         var font: Font {
-            let base = Font.system(size: 10, weight: .semibold, design: .monospaced)
+            let base = SessionListTypography.badgeEmphasizedFont
             return isArchived ? base.italic() : base
         }
     }
@@ -4723,13 +4765,13 @@ private struct SessionTitleCell: View, Equatable {
                         .accessibilityLabel("Spawned a workflow")
                 }
                 Text("(\(meta.childCount))")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .font(SessionListTypography.childCountFont)
                     .foregroundStyle(.secondary)
             }
 
             if showFlatSubagentMarker {
                 Text("sub")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(SessionListTypography.badgeEmphasizedFont)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(Color.secondary.opacity(0.12))
@@ -4741,7 +4783,7 @@ private struct SessionTitleCell: View, Equatable {
 
             if session.isSideChat {
                 Text("side")
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .font(SessionListTypography.badgeEmphasizedFont)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(Color.green.opacity(0.18))
@@ -4755,7 +4797,7 @@ private struct SessionTitleCell: View, Equatable {
             if isNestedSubagent {
                 if let agentType = session.subagentType, !agentType.isEmpty {
                     Text(WorkflowSubagentBadge.displayLabel(for: agentType))
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .font(SessionListTypography.badgeFont)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
                         .background(Color.purple.opacity(0.15))
@@ -4767,7 +4809,7 @@ private struct SessionTitleCell: View, Equatable {
                 if let abbreviated = ModelNameAbbreviator.abbreviate(
                     SessionInfoMetadataSanitizer.model(session.model, source: session.source)) {
                     Text(abbreviated)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .font(SessionListTypography.badgeFont)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
                         .background(Color.blue.opacity(0.12))
@@ -4778,7 +4820,7 @@ private struct SessionTitleCell: View, Equatable {
 
             if session.isDeleted {
                 Text("deleted")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .font(SessionListTypography.badgeFont)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(Color.red.opacity(0.12))
@@ -4787,23 +4829,24 @@ private struct SessionTitleCell: View, Equatable {
                     .accessibilityLabel("Deleted session")
             }
 
-            VStack(alignment: .leading, spacing: 0) {
+            let showsSearchExcerpt = searchExcerpt.map { $0.text != displayTitle } ?? false
+            VStack(alignment: .leading, spacing: showsSearchExcerpt ? 2 : 0) {
                 HStack(spacing: 6) {
                     Text(displayTitle)
-                        .font(.system(size: 13, weight: .regular, design: .monospaced))
+                        .font(SessionListTypography.titleFont(hasExcerpt: showsSearchExcerpt))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if session.isSideChat, let sideChatParentContext {
                         Text("of \(sideChatParentContext)")
-                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .font(SessionListTypography.sideChatParentFont)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
                 }
-                if let searchExcerpt, searchExcerpt.text != displayTitle {
+                if showsSearchExcerpt, let searchExcerpt {
                     Text(Self.attributedExcerpt(searchExcerpt))
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(SessionListTypography.excerptFont)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .help(searchExcerpt.text)
@@ -4825,7 +4868,7 @@ private struct SessionTitleCell: View, Equatable {
 
     private static func attributedExcerpt(_ excerpt: SearchExcerpt) -> AttributedString {
         var match = AttributedString(excerpt.match)
-        match.font = .system(size: 10, weight: .semibold, design: .monospaced)
+        match.font = SessionListTypography.excerptMatchFont
         return AttributedString(excerpt.leading) + match + AttributedString(excerpt.trailing)
     }
 
@@ -4851,7 +4894,7 @@ private struct AntigravityPreviewRefreshButton: View {
         if indexer.isPreviewStale(id: sessionID) {
             Button(action: { indexer.refreshPreview(id: sessionID) }) {
                 Text("Refresh")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .font(SessionListTypography.inlineActionFont)
             }
             .buttonStyle(.bordered)
             .tint(.teal)
@@ -4869,13 +4912,14 @@ private struct ProjectCellView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(display)
-                .font(.system(size: 13, weight: .regular, design: .monospaced))
+                .font(SessionListTypography.metadataFont)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let worktree, !worktree.isEmpty, worktree != display {
                 Text(worktree)
-                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(SessionListTypography.worktreeFont)
+                    .foregroundStyle(.tertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -4927,7 +4971,7 @@ private struct SessionCostCell: View {
     private var valueView: some View {
         let cost = metric == .recorded ? row.costs?.recorded : row.costs?.apiEquivalent
         return Text(verbatim: cost.map { TranscriptTelemetryPresentation.formattedCostUSD($0, locale: locale) } ?? "—")
-            .font(.system(size: 13, weight: .regular, design: .monospaced))
+            .font(SessionListTypography.tabularMetadataFont)
             .foregroundStyle(.secondary)
             .lineLimit(1)
     }

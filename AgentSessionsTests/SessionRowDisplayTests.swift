@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import AgentSessions
 
@@ -532,6 +534,27 @@ final class SessionRowDisplayTests: XCTestCase {
         let pills = UnifiedSessionsView.surfacePills(for: sideChat)
 
         XCTAssertEqual(pills.map(\.label), ["side"])
+    }
+
+    // MARK: - Session list typography
+
+    func testSessionListTypographyUsesProportionalScaleWithTabularDigits() {
+        let metadataFont = SessionListTypography.tabularMetadataNSFont
+        XCTAssertFalse(metadataFont.isFixedPitch, "Session list metadata should use proportional SF Pro, not fixed-pitch SF Mono")
+        XCTAssertGreaterThan(SessionListTypography.titleFontSize, SessionListTypography.metadataFontSize)
+        XCTAssertGreaterThan(SessionListTypography.metadataFontSize, SessionListTypography.badgeFontSize)
+        XCTAssertEqual(SessionListTypography.titleFontWeight(hasExcerpt: false), .regular)
+        XCTAssertEqual(SessionListTypography.titleFontWeight(hasExcerpt: true), .medium)
+
+        let zeroWidth = ("0" as NSString).size(withAttributes: [.font: metadataFont]).width
+        let oneWidth = ("1" as NSString).size(withAttributes: [.font: metadataFont]).width
+        let eightWidth = ("8" as NSString).size(withAttributes: [.font: metadataFont]).width
+        XCTAssertEqual(zeroWidth, oneWidth, accuracy: 0.01, "Tabular digits should share equal advance width")
+        XCTAssertEqual(zeroWidth, eightWidth, accuracy: 0.01, "Tabular digits should share equal advance width")
+
+        let narrowLetterWidth = ("i" as NSString).size(withAttributes: [.font: metadataFont]).width
+        let wideLetterWidth = ("w" as NSString).size(withAttributes: [.font: metadataFont]).width
+        XCTAssertLessThan(narrowLetterWidth, wideLetterWidth, "Proportional letters should not share fixed-pitch width")
     }
 
 }
