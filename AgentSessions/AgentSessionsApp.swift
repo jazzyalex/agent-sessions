@@ -436,6 +436,7 @@ struct AgentSessionsApp: App {
                     .keyboardShortcut("i", modifiers: [.command, .shift])
                     .disabled(!showTranscriptWindow)
                 Divider()
+                ViewColumnsMenu(columnVisibility: indexer.columnVisibility)
                 ViewUnhideProjectsMenu()
                 Menu("Group folding") {
                     Button("Standard") { sessionWindowCommands?.setFolding?(.standard) }
@@ -520,6 +521,37 @@ final class SessionWindowCommands: ObservableObject {
 
     func clear() {
         update(Availability(), resume: nil, copyResumeCommand: nil, openInCodexDesktop: nil, setFolding: nil)
+    }
+}
+
+private struct ViewColumnsMenu: View {
+    @ObservedObject var columnVisibility: ColumnVisibilityStore
+
+    var body: some View {
+        Menu("Columns") {
+            Toggle("Save", isOn: $columnVisibility.showStarColumn)
+                .disabled(!columnVisibility.canToggleOff(.star))
+            Toggle("Agent", isOn: $columnVisibility.showSourceColumn)
+                .disabled(!columnVisibility.canToggleOff(.source))
+            Toggle("Session", isOn: $columnVisibility.showTitleColumn)
+                .disabled(!columnVisibility.canToggleOff(.title))
+            Toggle("Date", isOn: $columnVisibility.showModifiedColumn)
+                .disabled(!columnVisibility.canToggleOff(.modified))
+            Toggle("Project", isOn: $columnVisibility.showProjectColumn)
+                .disabled(!columnVisibility.canToggleOff(.project))
+            Toggle("Recorded cost", isOn: $columnVisibility.showRecordedCostColumn)
+                .disabled(!columnVisibility.canToggleOff(.recordedCost))
+            Toggle("API-equivalent", isOn: $columnVisibility.showAPIEquivalentCostColumn)
+                .disabled(!columnVisibility.canToggleOff(.apiEquivalentCost))
+            Toggle("Msgs", isOn: $columnVisibility.showMsgsColumn)
+                .disabled(!columnVisibility.canToggleOff(.messages))
+            Toggle("Size", isOn: $columnVisibility.showSizeColumn)
+                .disabled(!columnVisibility.canToggleOff(.size))
+            Divider()
+            Button("Reset Columns") {
+                columnVisibility.restoreDefaults()
+            }
+        }
     }
 }
 

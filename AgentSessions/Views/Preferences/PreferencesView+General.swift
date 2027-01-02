@@ -400,42 +400,53 @@ extension PreferencesView {
                     .help("Show text the agent’s harness added: instructions, environment, skill files")
 
                 // Columns section
-                sectionHeader("Columns")
+                HStack {
+                    sectionHeader("Columns")
+                    Spacer()
+                    Button("Reset Columns") {
+                        columnVisibility.restoreDefaults()
+                    }
+                    .controlSize(.small)
+                    .help("Restore default column visibility, order, and widths")
+                }
                 // First row: three columns to reduce height
                 HStack(spacing: 16) {
                     Toggle("Session titles", isOn: $columnVisibility.showTitleColumn)
+                        .disabled(!columnVisibility.canToggleOff(.title))
                         .help("Show or hide the Session title column in the Sessions list")
                     Toggle("Project names", isOn: $columnVisibility.showProjectColumn)
+                        .disabled(!columnVisibility.canToggleOff(.project))
                         .help("Show or hide the Project column in the Sessions list")
-                    Toggle("Source column", isOn: Binding(
-                        get: { UserDefaults.standard.bool(forKey: PreferencesKey.Unified.showSourceColumn) },
-                        set: { UserDefaults.standard.set($0, forKey: PreferencesKey.Unified.showSourceColumn) }
-                    ))
-                    .help("Show or hide the Agent source column in the Unified list")
+                    Toggle("Source column", isOn: $columnVisibility.showSourceColumn)
+                        .disabled(!columnVisibility.canToggleOff(.source))
+                        .help("Show or hide the Agent source column in the Unified list")
                 }
                 // Second row: remaining columns
                 HStack(spacing: 16) {
                     Toggle("Message counts", isOn: $columnVisibility.showMsgsColumn)
+                        .disabled(!columnVisibility.canToggleOff(.messages))
                         .help("Show or hide message counts in the Sessions list")
                     Toggle("Modified date", isOn: $columnVisibility.showModifiedColumn)
+                        .disabled(!columnVisibility.canToggleOff(.modified))
                         .help("Show or hide the modified date column")
-                    Toggle("Size column", isOn: Binding(
-                        get: { UserDefaults.standard.object(forKey: PreferencesKey.Unified.showSizeColumn) as? Bool ?? true },
-                        set: { UserDefaults.standard.set($0, forKey: PreferencesKey.Unified.showSizeColumn) }
-                    ))
-                    .help("Show or hide the file size column in the Unified list")
-                    Toggle("Save", isOn: Binding(
-                        get: { UserDefaults.standard.object(forKey: PreferencesKey.Unified.showStarColumn) as? Bool ?? true },
-                        set: { UserDefaults.standard.set($0, forKey: PreferencesKey.Unified.showStarColumn) }
-                    ))
-                    .help("Show or hide the Save button. Saved sessions can be kept locally to prevent upstream pruning from removing them.")
+                    Toggle("Size column", isOn: $columnVisibility.showSizeColumn)
+                        .disabled(!columnVisibility.canToggleOff(.size))
+                        .help("Show or hide the file size column in the Unified list")
+                    Toggle("Save", isOn: $columnVisibility.showStarColumn)
+                        .disabled(!columnVisibility.canToggleOff(.star))
+                        .help("Show or hide the Save button. Saved sessions can be kept locally to prevent upstream pruning from removing them.")
                 }
                 HStack(spacing: 16) {
                     Toggle("Recorded cost", isOn: $columnVisibility.showRecordedCostColumn)
+                        .disabled(!columnVisibility.canToggleOff(.recordedCost))
                         .help("From available usage records")
                     Toggle("API-equivalent", isOn: $columnVisibility.showAPIEquivalentCostColumn)
+                        .disabled(!columnVisibility.canToggleOff(.apiEquivalentCost))
                         .help("Published API rates")
                 }
+                Text("Drag column headers to reorder, drag dividers to resize, or right-click a column header to show or hide columns.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 // Filters section
                 sectionHeader("Filters")
