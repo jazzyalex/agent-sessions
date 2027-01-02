@@ -91,9 +91,10 @@ changes for a real reason, update the baseline file in the same release.
 - `docs/index.html` download button URL and label
 - `docs/index.html` version meta-line (`Version {VERSION} · Free & open source · No telemetry`)
 
-### Do NOT version-pin the site meta descriptions
+### Do NOT version-pin the site meta titles or descriptions
 
-`docs/index.html`'s `description`, `og:description` and `twitter:description` are
+`docs/index.html`'s `<title>`, `og:title`, `twitter:title`, `description`, `og:description`
+and `twitter:description` are
 **deliberately version-agnostic** as of the 2026-08-29 SEO work. This checklist used to
 demand "mention current version + key change" there, which is how the homepage description
 reached 541 chars reading "Version 5.0 makes every agent a plug-in adapter…" — past the

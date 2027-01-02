@@ -220,6 +220,14 @@ else
     fi
   fi
 
+  # Titles and social-card titles are version-agnostic: a release headline there
+  # turns every shared link into an ad for one feature and goes stale next release.
+  if grep -E '<title>|property="og:title"|name="twitter:title"' "$INDEX" | grep -qE '[0-9]+\.[0-9]+'; then
+    error "index.html <title>/og:title/twitter:title contains a version number — keep them version-agnostic"
+  else
+    pass "index.html titles are version-agnostic"
+  fi
+
   # Check og:description meta tag exists
   if grep -q 'property="og:description"' "$INDEX"; then
     pass "index.html has og:description meta tag"
